@@ -3,6 +3,7 @@ import { useReaderStore, CONTENT_WIDTHS } from '../../stores/readerStore';
 import { ChapterBlock } from './ChapterBlock';
 import { Skeleton } from '../../components';
 import { ReferenceBanner } from '../immersion/ReferenceBanner';
+import { useSyncStore } from '../../stores/syncStore';
 import styles from './ReaderContent.module.css';
 
 // Throttle utility (inline)
@@ -251,6 +252,30 @@ export function ReaderContent() {
     }, 1000);
   }, [saveReadingPosition]);
 
+  // Leaving the page (another app, locked screen, closed tab): save now. A
+  // mobile browser freezes the page right away, so the debounced save would
+  // never run, and a page discarded later reopens at the older position.
+  const detectRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const flush = () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      detectRef.current();
+      void saveReadingPosition().then(() => useSyncStore.getState().syncNow());
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flush);
+    };
+  }, [saveReadingPosition]);
+
   // Save on unmount
   useEffect(() => {
     return () => {
@@ -264,9 +289,9 @@ export function ReaderContent() {
     const container = scrollRef.current;
     if (!container) return;
 
-    const handleScroll = throttle(() => {
+    const detect = () => {
       // Layout/placeholder changes during restoration are not user progress.
-      if (!positionRestoredRef.current || useReaderStore.getState().jumpTargetChapterIndex !== null) return;
+      if (!positionRestoredRef.current || useReaderStore.getState().jumpTargetChapterIndex !== null) return false;
       const containerRect = container.getBoundingClientRect();
       const viewportTop = containerRect.top + 80; // offset for topbar
 
@@ -300,8 +325,12 @@ export function ReaderContent() {
         }
       }
 
+      return true;
+    };
+    detectRef.current = () => { detect(); };
+    const handleScroll = throttle(() => {
+      if (!detect()) return;
       debouncedSave();
-
       // Show topbar briefly on scroll
       setTopBarVisible(true);
     }, 150);

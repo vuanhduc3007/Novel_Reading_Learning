@@ -511,11 +511,15 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
       if (key === lastSavedPosition) return;
       lastSavedPosition = key;
       movedSinceOpen = true;
+      // Newer than any position this device has seen, even one written by a
+      // device whose clock runs ahead: otherwise reading here could lose to an
+      // older position from that device.
+      const previous = (await db.books.get(bookId))?.progressUpdatedAt ?? 0;
       await db.books.update(bookId, {
         lastReadChapterIndex: currentChapterIndex,
         lastReadSentenceId: currentSentenceId,
         readingProgress,
-        progressUpdatedAt: Date.now(),
+        progressUpdatedAt: Math.max(Date.now(), previous + 1),
       });
       markDirty('progress', bookId);
     } catch (error) {
