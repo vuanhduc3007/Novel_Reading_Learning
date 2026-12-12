@@ -4,6 +4,7 @@ import type { Book, SyncDirty, SyncKind } from '../../types';
 import type { CloudApi, CloudRow, CloudTable } from './cloudApi';
 import { SETTINGS_KEYS, SETTINGS_UPDATED_KEY } from './localChanges';
 import { remapBookId } from '../library/bookMaintenance';
+import { mergePairings, parsePairings, PAIRINGS_KEY, serializePairings } from '../immersion/pairings';
 
 /**
  * One sync pass: pull what other devices wrote, push local changes, then
@@ -47,6 +48,10 @@ export interface SyncResult {
   /** Titles of the books stored in the account (what other devices will get). */
   cloudBooks: string[];
 }
+
+/** A book download that failed is retried after this long (not on every sync). */
+const DOWNLOAD_RETRY_MS = 10 * 60_000;
+const failedDownloads = new Map<string, number>();
 
 const TABLES: CloudTable[] = ['books', 'reading_progress', 'word_progress', 'vocabulary', 'bookmarks', 'settings'];
 
@@ -106,7 +111,13 @@ export class SyncEngine {
 
     this.report({ phase: 'pull', detail: 'Đang tải thay đổi từ tài khoản…' });
     let pulled = 0;
+    // The account's book list is small: read it whole every time, so a book
+    // whose download was interrupted (tab closed, network lost) is retried.
+    const bookRows = await this.api.pull('books', null);
+    pulled += bookRows.length;
+    await this.applyRows('books', bookRows, changed, toDownload);
     for (const table of TABLES) {
+      if (table === 'books') continue;
       const key = this.watermarkKey(table);
       const rows = await this.api.pull(table, storage()?.getItem(key) ?? null);
       pulled += rows.length;
@@ -120,7 +131,14 @@ export class SyncEngine {
 
     const downloadedBooks: string[] = [];
     for (const row of toDownload.values()) {
-      if (await this.downloadBook(row, changed)) downloadedBooks.push(String(row.id));
+      const id = String(row.id);
+      if (Date.now() - (failedDownloads.get(id) ?? 0) < DOWNLOAD_RETRY_MS) continue;
+      if (await this.downloadBook(row, changed)) {
+        failedDownloads.delete(id);
+        downloadedBooks.push(id);
+      } else {
+        failedDownloads.set(id, Date.now());
+      }
     }
 
     if (this.reconciled) {
@@ -129,8 +147,7 @@ export class SyncEngine {
       changed.progressBookIds.push(...this.reconciled.progressBookIds);
     }
     this.hooks.afterApply(changed);
-    // The account's book list is small; read it whole so the UI can say
-    // exactly what other devices will see.
+    // What other devices will see.
     const cloudBooks = (await this.api.pull('books', null))
       .filter(row => !row.deleted && row.source_path)
       .map(row => String(row.title || 'Sách'));
@@ -164,7 +181,7 @@ export class SyncEngine {
         case 'word_progress': await this.applyWord(row, changed); break;
         case 'vocabulary': await this.applyVocabulary(row, changed); break;
         case 'bookmarks': await this.applyBookmark(row, changed); break;
-        case 'settings': this.applySettings(row, changed); break;
+        case 'settings': await this.applySettings(row, changed); break;
       }
     }
   }
@@ -319,16 +336,32 @@ export class SyncEngine {
     changed.bookmarks = true;
   }
 
-  private applySettings(row: CloudRow, changed: AppliedChanges) {
+  private async applySettings(row: CloudRow, changed: AppliedChanges) {
     const local = storage();
     if (!local) return;
     const updatedAt = num(row.updated_at);
-    if (updatedAt <= num(local.getItem(SETTINGS_UPDATED_KEY))) return;
     const data = (row.data ?? {}) as Record<string, unknown>;
+    // Word pairings merge word by word whichever side is newer: another
+    // device changing an unrelated setting must not erase pairings made here.
+    const remotePairings = typeof data[PAIRINGS_KEY] === 'string' ? parsePairings(data[PAIRINGS_KEY] as string) : {};
+    const localPairings = parsePairings(local.getItem(PAIRINGS_KEY));
+    const merged = serializePairings(mergePairings(localPairings, remotePairings));
+    if (merged !== serializePairings(localPairings)) {
+      local.setItem(PAIRINGS_KEY, merged);
+      changed.settings = true;
+    }
+    const pushMerged = merged !== serializePairings(remotePairings);
+
+    if (updatedAt <= num(local.getItem(SETTINGS_UPDATED_KEY))) {
+      if (pushMerged) await db.syncDirty.put({ kind: 'settings', key: 'settings', at: Date.now() });
+      return;
+    }
     for (const key of SETTINGS_KEYS) {
+      if (key === PAIRINGS_KEY) continue;
       const value = data[key];
       if (typeof value === 'string') local.setItem(key, value);
     }
+    if (pushMerged) await db.syncDirty.put({ kind: 'settings', key: 'settings', at: Date.now() });
     local.setItem(SETTINGS_UPDATED_KEY, String(updatedAt));
     changed.settings = true;
   }
@@ -378,7 +411,7 @@ export class SyncEngine {
       for (const row of await this.api.selectIn('word_progress', 'word', words)) await this.applyWord(row, changed);
     }
     if (pushed.has('settings')) {
-      for (const row of await this.api.pull('settings', null)) this.applySettings(row, changed);
+      for (const row of await this.api.pull('settings', null)) await this.applySettings(row, changed);
     }
     this.reconciled = changed;
   }

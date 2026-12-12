@@ -43,7 +43,7 @@ test('new text counts, at most 3 times per word per chapter', async () => {
 });
 
 test('re-reading earlier text does not count', async () => {
-  assert.deepEqual(tracker.countEncounters(BOOK, 0, 10, ['他']), []);
+  assert.deepEqual(tracker.countEncounters(BOOK, 0, 4, ['他']), []);
   assert.deepEqual(tracker.countEncounters(BOOK, 1, 0, ['他']), [], 'the same sentence again');
   assert.deepEqual(tracker.countEncounters(BOOK, 1, 1, ['他']), ['他']);
 });
@@ -64,4 +64,25 @@ test('resuming further ahead (read on another device) skips what was read there'
   await reopen();
   assert.deepEqual(tracker.countEncounters(BOOK, 2, 10, ['他']), []);
   assert.deepEqual(tracker.countEncounters(BOOK, 2, 21, ['他']), ['他']);
+});
+
+test('looking at a later chapter does not make the chapters in between count as read', async () => {
+  tracker.stopExposureTracking();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await db.books.update(BOOK, { lastReadChapterIndex: 1, lastReadSentenceId: 's1-10', exposureMark: undefined });
+  await tracker.startExposureTracking(BOOK);
+  assert.deepEqual(tracker.countEncounters(BOOK, 2, 40, ['他']), ['他'], 'a glance at a later chapter');
+  assert.deepEqual(tracker.countEncounters(BOOK, 1, 11, ['他']), ['他'], 'back where the reader was: still new text');
+  assert.deepEqual(tracker.countEncounters(BOOK, 2, 40, ['我']), [], 'what was seen there was read');
+  assert.deepEqual(tracker.currentReadPosition(BOOK), { chapter: 1, sentence: 11 }, 'where the reader is now');
+});
+
+test('a mark saved by the older version (one position for the book) is converted', async () => {
+  tracker.stopExposureTracking();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await db.books.update(BOOK, { lastReadChapterIndex: 0, lastReadSentenceId: 's0-0', exposureMark: { chapter: 2, sentence: 30, counts: { 他: 3 } } });
+  await tracker.startExposureTracking(BOOK);
+  assert.deepEqual(tracker.countEncounters(BOOK, 1, 20, ['你']), ['你'], 'chapters before the old mark are not read');
+  assert.deepEqual(tracker.countEncounters(BOOK, 2, 31, ['他']), [], 'the old per-chapter cap is kept');
+  assert.deepEqual(tracker.countEncounters(BOOK, 2, 20, ['你']), [], 'up to the old mark in its chapter was read');
 });

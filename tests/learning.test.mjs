@@ -56,12 +56,13 @@ test('learning words never appear in text read before; known words always do', (
   const state = {
     known: new Set(['他']),
     learning: new Set(['方源', '古月']),
-    sessionStart: { chapter: 5, sentence: 20 },
+    sessionStart: { 5: 20 },
     visibleFrom: new Map([['古月', { chapter: 6, sentence: 3 }]]),
   };
   assert.equal(store.canWeave('他', 1, 0, state), true);
   assert.equal(store.canWeave('方源', 5, 20, state), false, 'read in an earlier session');
   assert.equal(store.canWeave('方源', 5, 21, state), true);
+  assert.equal(store.canWeave('方源', 3, 50, state), true, 'a chapter not read before');
   assert.equal(store.canWeave('古月', 6, 3, state), false, 'introduced at 6:3');
   assert.equal(store.canWeave('古月', 6, 4, state), true);
   assert.equal(store.canWeave('蛊', 9, 9, state), false, 'not being learned');
@@ -71,7 +72,7 @@ test('a word met in an earlier session shows in Chinese in text read before too'
   const state = {
     known: new Set(),
     learning: new Set(['元石', '古月']),
-    sessionStart: { chapter: 17, sentence: 40 },
+    sessionStart: { 17: 40 },
     visibleFrom: new Map(),
     metBefore: new Set(['元石']),
   };
@@ -103,4 +104,43 @@ test('only words still shown with their meaning take a slot; rare started words 
   assert.ok(learning.has('方源'), 'a word being recalled stays in Chinese');
   assert.ok(!learning.has('学堂'), 'a rare started word does not hold a slot');
   assert.deepEqual([...learning].filter(word => word !== '方源'), ['他', '蛊'], 'both slots go to new words ahead');
+});
+
+test('"Học lại" keeps the word in Chinese even when every slot is taken', () => {
+  const { useImmersionStore } = store;
+  const book = { bookId: 'b', builtAt: 0, version: 2, words: [['方源', 900, ''], ['他', 500, ''], ['蛊', 300, ''], ['古月', 200, ''], ['学堂', 150, ''], ['家老', 140, '']] };
+  useImmersionStore.setState({
+    bookId: 'b', stats: book, learningSize: 5, metBefore: new Set(),
+    upcoming: new Map([['他', 50], ['蛊', 40], ['古月', 30], ['学堂', 20], ['家老', 10], ['方源', 9]]),
+    progress: new Map([['方源', { word: '方源', status: 'known', exposures: 30, updatedAt: 0 }]]),
+  });
+  useImmersionStore.getState().setLearningSize(5);
+  useImmersionStore.getState().setStatus('方源', 'learning');
+  const state = useImmersionStore.getState();
+  assert.ok(state.learning.has('方源'));
+  assert.ok(state.showsHint('方源'), 'the meaning is shown again');
+  assert.ok(store.canWeave('方源', 0, 0, { ...state }), 'shown where the reader is');
+});
+
+test('the recall streak survives a sync (rows from another device have no streak)', () => {
+  const { HINT_EXPOSURES } = store;
+  assert.equal(store.streakOf({ word: 'x', status: 'learning', exposures: HINT_EXPOSURES + 10, updatedAt: 0 }), 10);
+  assert.equal(store.streakOf({ word: 'x', status: 'learning', exposures: 3, updatedAt: 0 }), 0);
+  assert.equal(store.streakOf({ word: 'x', status: 'learning', exposures: HINT_EXPOSURES + 10, streak: 2, updatedAt: 0 }), 2);
+});
+
+test('pairings: added, removed, and merged word by word', async () => {
+  const pairings = await vite.ssrLoadModule('/src/features/immersion/pairings.ts');
+  const { useImmersionStore } = store;
+  useImmersionStore.getState().addPairing('担心', 'Lo lắng');
+  assert.equal(useImmersionStore.getState().userLexicon('担心')?.length, 1);
+  useImmersionStore.getState().removePairing('担心');
+  assert.equal(useImmersionStore.getState().userLexicon('担心'), undefined, 'removed');
+
+  const phone = { 担心: { v: 'lo lắng', t: 10 }, 害怕: { v: 'sợ hãi', t: 30 } };
+  const laptop = { 担心: { v: 'lo lắng', t: 10 }, 事情: { v: '', t: 40 } };
+  const merged = pairings.mergePairings(laptop, phone);
+  assert.equal(merged['害怕'].v, 'sợ hãi', 'a pairing made on the other device is kept');
+  assert.equal(merged['事情'].v, '', 'a removal is kept');
+  assert.deepEqual(pairings.parsePairings('{"担心":"lo lắng"}'), { 担心: { v: 'lo lắng', t: 0 } }, 'older format');
 });

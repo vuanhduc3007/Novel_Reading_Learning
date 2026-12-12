@@ -42,7 +42,7 @@ export interface Book {
    * paragraph numbers were taken from an aligned reference translation.
    */
   paragraphsInferred?: boolean;
-  /** Furthest position whose woven words were counted as encounters. */
+  /** Per-chapter positions whose woven words were counted as encounters. */
   exposureMark?: ExposureMark;
   /** When the reading position last changed on this device (ms). */
   progressUpdatedAt?: number;
@@ -53,10 +53,12 @@ export interface Book {
 
 /** See features/immersion/exposureTracker.ts. */
 export interface ExposureMark {
-  chapter: number;
-  sentence: number;
-  /** Encounters counted per word in `chapter`. */
-  counts: Record<string, number>;
+  /** Furthest sentence whose words were counted, per chapter index. */
+  read: Record<number, number>;
+  /** Encounters counted per word, for the most recently read chapters. */
+  counts: Record<number, Record<string, number>>;
+  /** Where words were last counted: the reader's position. */
+  last: { chapter: number; sentence: number };
 }
 
 // === Cloud sync ===

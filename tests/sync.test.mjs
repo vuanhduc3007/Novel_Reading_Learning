@@ -259,3 +259,48 @@ test('deleting a book is immediate; its sentences are cleaned up afterwards', as
   assert.equal(await A.db.sentences.where('bookId').equals(id).count(), 0);
   assert.equal(await A.db.chapters.where('bookId').equals(id).count(), 0);
 });
+
+test('a book download interrupted on a new device is retried on a later sync', async () => {
+  const D = await makeDevice('D');
+  try {
+    const id = await on(A, () => A.importEngine.importBook(new File([chineseBook()], 'tai-lai.txt', { type: 'text/plain' })));
+    await sync(A);
+    const engineModule = D.engineModule;
+    // First attempt fails (tab closed, network lost).
+    await on(D, () => new engineModule.SyncEngine(cloud, USER, { ...D.hooks, importSource: async () => { throw new Error('interrupted'); } }).run());
+    assert.equal(await D.db.books.get(id), undefined);
+    // Failed downloads wait before being retried; pretend the wait is over.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 11 * 60_000;
+    try {
+      const result = await sync(D);
+      assert.ok(result.downloadedBooks.includes(id), 'downloaded on the retry');
+    } finally {
+      Date.now = realNow;
+    }
+    assert.ok(await D.db.books.get(id));
+  } finally {
+    await D.vite.close();
+  }
+});
+
+test('a word pairing made on one device survives another device changing a setting', async () => {
+  const key = 'immersion-pairings';
+  await on(A, async () => {
+    localStorage.setItem(key, JSON.stringify({ 担心: { v: 'lo lắng', t: Date.now() } }));
+    A.changes.markSettingsChanged();
+  });
+  await sync(A);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // B has not pulled A's pairing yet and changes its theme.
+  await on(B, async () => {
+    localStorage.setItem('app-theme', 'dark');
+    B.changes.markSettingsChanged();
+  });
+  await sync(B);
+  await sync(A);
+  await sync(B);
+  assert.match(A.storage.getItem(key) ?? '', /担心/, 'kept on A');
+  assert.match(B.storage.getItem(key) ?? '', /担心/, 'reached B');
+  assert.equal(B.storage.getItem('app-theme'), 'dark');
+});

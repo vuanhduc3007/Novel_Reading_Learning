@@ -22,6 +22,17 @@ let lastSavedPosition: string | null = null;
 // Whether the reader moved since the book was opened (decides between jumping
 // to a position synced from another device and offering it).
 let movedSinceOpen = false;
+// Whether the reader moved on purpose (scrolled, tapped, chose a chapter or a
+// bookmark) since the position was last set for them (opening the book, a
+// position from another device). Restoring the position scrolls the page too;
+// that must never be saved as reading progress: it would overwrite a newer
+// position from another device with this device's older one.
+let userMoved = false;
+
+/** The reader scrolled, tapped or used the keyboard in the reading pane. */
+export function noteUserMoved(): void {
+  userMoved = true;
+}
 
 function readStoredReadingMode(): ReadingMode {
   const value = typeof window === 'undefined' ? null : localStorage.getItem('reader-mode');
@@ -122,7 +133,8 @@ interface ReaderState {
   toggleContents: () => void;
   toggleSettings: () => void;
   setTopBarVisible: (v: boolean) => void;
-  jumpToLocation: (chapterIndex: number, sentenceId?: string) => void;
+  /** `remote`: a position set for the reader (another device), not chosen by them. */
+  jumpToLocation: (chapterIndex: number, sentenceId?: string, options?: { remote?: boolean }) => void;
   clearJumpTarget: () => void;
   /** A newer position for the open book came from another device. */
   receiveRemotePosition: (chapterIndex: number, sentenceId: string | null) => void;
@@ -170,6 +182,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     const session = ++readerSession;
     lastSavedPosition = null;
     movedSinceOpen = false;
+    userMoved = false;
     set({
       bookId,
       bookTitle: '',
@@ -434,10 +447,12 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
   toggleSettings: () => set((s) => ({ isSettingsOpen: !s.isSettingsOpen })),
   setTopBarVisible: (v) => set((state) => state.isTopBarVisible === v ? state : { isTopBarVisible: v }),
 
-  jumpToLocation: (index, sentenceId) => {
+  jumpToLocation: (index, sentenceId, options = {}) => {
     const state = get();
     const { chapters } = state;
     if (!Number.isInteger(index) || index < 0 || index >= chapters.length) return;
+    // Contents, bookmarks and keys are the reader's choice; a synced position is not.
+    userMoved = !options.remote;
 
     set({
       currentChapterIndex: index,
@@ -476,9 +491,9 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     // The stored position is now the remote one; this device has not moved
     // relative to it until the reader scrolls.
     lastSavedPosition = `${state.bookId}|${chapterIndex}|${sentenceId}`;
-    if (!movedSinceOpen) {
+    if (!movedSinceOpen && !userMoved) {
       // Just opened and not read yet here: go straight to where they were.
-      state.jumpToLocation(chapterIndex, sentenceId ?? undefined);
+      state.jumpToLocation(chapterIndex, sentenceId ?? undefined, { remote: true });
       return;
     }
     set({ remotePosition: { chapterIndex, sentenceId } });
@@ -488,7 +503,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     const remote = get().remotePosition;
     if (!remote) return;
     set({ remotePosition: null });
-    get().jumpToLocation(remote.chapterIndex, remote.sentenceId ?? undefined);
+    get().jumpToLocation(remote.chapterIndex, remote.sentenceId ?? undefined, { remote: true });
   },
 
   dismissRemotePosition: () => {
@@ -496,6 +511,7 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     set({ remotePosition: null });
     // Staying here: this position becomes the newest one.
     lastSavedPosition = null;
+    userMoved = true;
     void state.saveReadingPosition();
   },
 
@@ -504,6 +520,8 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     // StrictMode and fast navigation can clean up an unfinished initialization.
     // Its placeholder position must never overwrite the last persisted position.
     if (!bookId || isLoading || loadError || chapters.length === 0) return;
+    // Only the reader's own moves are progress (see userMoved).
+    if (!userMoved) return;
     try {
       const key = `${bookId}|${currentChapterIndex}|${currentSentenceId}`;
       // Unchanged since opening (or since a remote position was applied):

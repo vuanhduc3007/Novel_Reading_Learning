@@ -4,24 +4,38 @@ import type { ExposureMark } from '../../types';
 /**
  * Decides which sightings of a word count as a new encounter.
  *
- * Only text read for the first time counts: each book keeps the furthest
- * position whose words were counted, and anything at or before it (re-reading,
- * the screen shown again when resuming) is ignored. Within one chapter a word
- * counts at most MAX_PER_CHAPTER times, so learning comes from encounters
- * spread over many chapters rather than one page. Both survive reloads.
+ * Only text read for the first time counts: each book keeps, per chapter, the
+ * furthest sentence whose words were counted, and anything at or before it
+ * (re-reading, the screen shown again when resuming) is ignored. Marks are per
+ * chapter, so looking at a later chapter (contents, a bookmark) does not make
+ * the chapters in between count as read. Within one chapter a word counts at
+ * most MAX_PER_CHAPTER times, so learning comes from encounters spread over
+ * many chapters rather than one page. Both survive reloads.
  */
 
 export const MAX_PER_CHAPTER = 3;
 const SAVE_DELAY_MS = 1000;
+/** Per-word counts are kept for this many chapters (the most recently read). */
+const COUNTED_CHAPTERS_KEPT = 6;
 
 let bookId: string | null = null;
 let mark: ExposureMark | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-const EMPTY: ExposureMark = { chapter: -1, sentence: -1, counts: {} };
-
-function isAfter(chapter: number, sentence: number, reference: ExposureMark): boolean {
-  return chapter > reference.chapter || (chapter === reference.chapter && sentence > reference.sentence);
+/** Marks saved before per-chapter tracking had one furthest position for the book. */
+function normalize(stored: ExposureMark | undefined): ExposureMark {
+  if (stored && stored.read && stored.counts && stored.last) {
+    return { read: { ...stored.read }, counts: { ...stored.counts }, last: { ...stored.last } };
+  }
+  const legacy = stored as unknown as { chapter?: number; sentence?: number; counts?: Record<string, number> } | undefined;
+  if (legacy && typeof legacy.chapter === 'number' && legacy.chapter >= 0) {
+    return {
+      read: { [legacy.chapter]: legacy.sentence ?? -1 },
+      counts: { [legacy.chapter]: legacy.counts ?? {} },
+      last: { chapter: legacy.chapter, sentence: legacy.sentence ?? -1 },
+    };
+  }
+  return { read: {}, counts: {}, last: { chapter: -1, sentence: -1 } };
 }
 
 function scheduleSave() {
@@ -34,7 +48,7 @@ function scheduleSave() {
   }, SAVE_DELAY_MS);
 }
 
-/** Flush a pending save (e.g. when leaving the reader). */
+/** Flush a pending save (e.g. when leaving the reader or the page). */
 export function flushExposureMark(): void {
   if (!saveTimer) return;
   clearTimeout(saveTimer);
@@ -43,8 +57,8 @@ export function flushExposureMark(): void {
 }
 
 /**
- * Start counting for a book. Everything before the position the reader resumes
- * at was read already — possibly on another device — so it never counts.
+ * Start counting for a book. Up to the position the reader resumes at, the
+ * resumed chapter was read already (possibly on another device).
  */
 export async function startExposureTracking(id: string): Promise<void> {
   flushExposureMark();
@@ -52,17 +66,12 @@ export async function startExposureTracking(id: string): Promise<void> {
   mark = null;
   const book = await db.books.get(id);
   if (bookId !== id || !book) return;
-  let current: ExposureMark = book.exposureMark ?? EMPTY;
+  const current = normalize(book.exposureMark);
   const resumeChapter = book.lastReadChapterIndex ?? 0;
   const resumeSentence = book.lastReadSentenceId ? (await db.sentences.get(book.lastReadSentenceId))?.index ?? 0 : 0;
   if (bookId !== id) return;
-  if (isAfter(resumeChapter, resumeSentence, current)) {
-    current = {
-      chapter: resumeChapter,
-      sentence: resumeSentence,
-      counts: resumeChapter === current.chapter ? current.counts : {},
-    };
-  }
+  current.read[resumeChapter] = Math.max(current.read[resumeChapter] ?? -1, resumeSentence);
+  current.last = { chapter: resumeChapter, sentence: resumeSentence };
   mark = current;
 }
 
@@ -78,16 +87,19 @@ export function stopExposureTracking(): void {
  */
 export function countEncounters(forBookId: string, chapter: number, sentence: number, words: string[]): string[] {
   if (forBookId !== bookId || !mark) return [];
-  if (!isAfter(chapter, sentence, mark)) return [];
-  const counts = chapter === mark.chapter ? { ...mark.counts } : {};
+  if (sentence <= (mark.read[chapter] ?? -1)) return [];
+  const chapterCounts = { ...(mark.counts[chapter] ?? {}) };
   const counted: string[] = [];
   for (const word of new Set(words)) {
-    const seen = counts[word] ?? 0;
+    const seen = chapterCounts[word] ?? 0;
     if (seen >= MAX_PER_CHAPTER) continue;
-    counts[word] = seen + 1;
+    chapterCounts[word] = seen + 1;
     counted.push(word);
   }
-  mark = { chapter, sentence, counts };
+  const counts = { ...mark.counts, [chapter]: chapterCounts };
+  const kept = Object.keys(counts).map(Number).sort((a, b) => Math.abs(a - chapter) - Math.abs(b - chapter));
+  for (const old of kept.slice(COUNTED_CHAPTERS_KEPT)) delete counts[old];
+  mark = { read: { ...mark.read, [chapter]: sentence }, counts, last: { chapter, sentence } };
   scheduleSave();
   return counted;
 }
@@ -97,10 +109,19 @@ export interface ReadingPosition {
   sentence: number;
 }
 
-/** Furthest position read in the tracked book (null before tracking starts). */
+/** Furthest sentence read per chapter (chapter index → sentence index). */
+export type ReadMarks = Record<number, number>;
+
+/** Where words were last counted in the tracked book (null before tracking starts). */
 export function currentReadPosition(forBookId: string): ReadingPosition | null {
   if (forBookId !== bookId || !mark) return null;
-  return { chapter: mark.chapter, sentence: mark.sentence };
+  return { ...mark.last };
+}
+
+/** A copy of the per-chapter read marks (text at or before them was read). */
+export function readMarks(forBookId: string): ReadMarks | null {
+  if (forBookId !== bookId || !mark) return null;
+  return { ...mark.read };
 }
 
 export function isAfterPosition(chapter: number, sentence: number, position: ReadingPosition): boolean {

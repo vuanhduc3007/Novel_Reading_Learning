@@ -194,15 +194,35 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   },
 
   fetchBookProgress: async (bookId, timeoutMs) => {
-    const user = get().user;
     const pending = getClient();
-    if (!user || !pending) return;
+    if (!pending) return;
+    const deadline = Date.now() + timeoutMs;
+    // A page opened straight at the reader (a reload, the browser restoring a
+    // tab) gets here before the account is known: wait for it.
+    if (!get().authReady) {
+      get().init();
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { unsubscribe(); resolve(); }, timeoutMs);
+        const unsubscribe = useSyncStore.subscribe(state => {
+          if (!state.authReady) return;
+          clearTimeout(timer);
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
+    const user = get().user;
+    if (!user) return;
+    let timedOut = false;
     const fetch = (async () => {
       const supabase = await pending;
       const engine = new SyncEngine(new SupabaseCloud(supabase), user.id, hooks);
-      await engine.pullProgress(bookId);
+      // The first request after a quiet period can take several seconds;
+      // a position that arrives after the book opened is handed to the reader.
+      if (await engine.pullProgress(bookId) && timedOut) void offerPositionToReader(bookId);
     })().catch(error => console.warn('Could not fetch reading position', error));
-    await Promise.race([fetch, new Promise<void>(resolve => setTimeout(resolve, timeoutMs))]);
+    await Promise.race([fetch, new Promise<void>(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now())))]);
+    timedOut = true;
   },
 
   syncBriefly: async (timeoutMs) => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Sparkles, BookOpen, Check, RotateCcw } from 'lucide-react';
+import { X, Sparkles, BookOpen, Check, RotateCcw, Trash2 } from 'lucide-react';
 import { useDictionaryStore } from '../../stores/dictionaryStore';
 import { useVocabularyStore } from '../../stores/vocabularyStore';
 import { useReaderStore } from '../../stores/readerStore';
@@ -21,6 +21,8 @@ export function DictionaryPanel() {
   const learnedStatus = useImmersionStore(s => (panelWord ? s.progress.get(panelWord)?.status : undefined));
   const setLearnedStatus = useImmersionStore(s => s.setStatus);
   const addPairing = useImmersionStore(s => s.addPairing);
+  const removePairing = useImmersionStore(s => s.removePairing);
+  const ownPairing = useImmersionStore(s => (panelWord ? s.pairings[panelWord]?.v ?? '' : ''));
   const pairsInSentence = useImmersionStore(s => s.pairsInSentence);
   useImmersionStore(s => s.userLexicon); // re-render when pairings change
   const { showToast } = useToast();
@@ -118,6 +120,23 @@ export function DictionaryPanel() {
                 <Check size={16} /> Đã thuộc – hiện chữ Hán
               </button>
             )
+          )}
+
+          {canMarkKnown && ownPairing && (
+            <div className={styles.pairing}>
+              <p className={styles.pairingHint}>
+                Bạn đã ghép <strong>{panelWord}</strong> = "{ownPairing.split('|').join('", "')}".
+              </p>
+              <button
+                className={styles.vocabBtn}
+                onClick={() => {
+                  removePairing(panelWord!);
+                  showToast(`Đã xoá cặp từ của ${panelWord}`, 'info');
+                }}
+              >
+                <Trash2 size={16} /> Xoá cặp từ này (ghép nhầm)
+              </button>
+            </div>
           )}
 
           {canMarkKnown && context && unpaired && (picking || learnedStatus === 'known') && (

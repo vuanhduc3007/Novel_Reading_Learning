@@ -4,7 +4,8 @@ import { loadHanViet } from '../features/immersion/hanVietData';
 import { buildBookWordStats, freeWordsOf, STATS_VERSION } from '../features/immersion/wordStats';
 import { markManyDirty, markSettingsChanged } from '../features/sync/localChanges';
 import { countUpcomingWords } from '../features/immersion/upcomingWords';
-import { currentReadPosition, type ReadingPosition } from '../features/immersion/exposureTracker';
+import { currentReadPosition, type ReadingPosition, type ReadMarks } from '../features/immersion/exposureTracker';
+import { activePairings, parsePairings, PAIRINGS_KEY, serializePairings, type Pairings } from '../features/immersion/pairings';
 import { isCompound, matchWords, userPairingIndex, type HanVietData, type HanVietIndex, type WordMatch } from '../features/immersion/wordMatcher';
 import type { BookWordStats, WordLearningStatus, WordProgress } from '../types';
 
@@ -39,17 +40,18 @@ export const LEARNING_SIZES = [5, 10, 20, 40] as const;
 const DEFAULT_LEARNING_SIZE = 10;
 const STATS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-const PAIRINGS_KEY = 'immersion-pairings';
-
-/** Pairings the reader made: Chinese word → Vietnamese words ("lo lắng|lo âu"). */
-function readPairings(): Record<string, string> {
+/** Pairings the reader made (see features/immersion/pairings.ts). */
+function readPairings(): Pairings {
   try {
-    const value = JSON.parse(localStorage.getItem(PAIRINGS_KEY) ?? '{}') as unknown;
-    if (!value || typeof value !== 'object') return {};
-    return Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
+    return parsePairings(localStorage.getItem(PAIRINGS_KEY));
   } catch {
     return {};
   }
+}
+
+function savePairings(pairings: Pairings): void {
+  try { localStorage.setItem(PAIRINGS_KEY, serializePairings(pairings)); } catch { /* still used this session */ }
+  markSettingsChanged();
 }
 
 function readLearningSize(): number {
@@ -88,8 +90,8 @@ interface ImmersionState {
   /** Word frequencies in the chapters about to be read, and where they start. */
   upcoming: Map<string, number> | null;
   upcomingFrom: number;
-  /** Where the current reading session started: text up to here was read before. */
-  sessionStart: ReadingPosition | null;
+  /** Per-chapter read marks when this reading session started: text at or before them was read before. */
+  sessionStart: ReadMarks | null;
   /** Learning words introduced during this session, visible only after this point. */
   visibleFrom: Map<string, ReadingPosition>;
   /** Words met (seen woven in) before this session: shown everywhere, like known words. */
@@ -98,7 +100,7 @@ interface ImmersionState {
   init: (bookId: string) => Promise<void>;
   /** The reader is now in this chapter: refresh the upcoming-word counts if needed. */
   setReadingChapter: (chapterIndex: number) => Promise<void>;
-  setSessionStart: (position: ReadingPosition | null) => void;
+  setSessionStart: (marks: ReadMarks | null) => void;
   rebuildStats: () => Promise<void>;
   setLearningSize: (size: number) => void;
   setStatus: (word: string, status: WordLearningStatus) => void;
@@ -111,11 +113,13 @@ interface ImmersionState {
   reloadProgress: () => Promise<void>;
   reloadSettings: () => void;
   /** Pairings the reader made (担心 ↔ "lo lắng"); synced with the settings. */
-  pairings: Record<string, string>;
+  pairings: Pairings;
   /** Lookup for MatchOptions.userLexicon. */
   userLexicon: (word: string) => string[][] | undefined;
   /** Remember that `word` is rendered as `vietnamese` in the translation. */
   addPairing: (word: string, vietnamese: string) => void;
+  /** Forget the reader's pairing for `word` (it was wrong). */
+  removePairing: (word: string) => void;
   /** Whether `word` pairs with part of this sentence's translation. */
   pairsInSentence: (word: string, chinese: string, vietnamese: string) => boolean;
 }
@@ -135,16 +139,36 @@ function wordsMetBefore(progress: Map<string, WordProgress>): Set<string> {
 let pendingWrites = new Map<string, WordProgress>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
+function writePending(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  const rows = [...pendingWrites.values()];
+  if (rows.length === 0) return Promise.resolve();
+  pendingWrites = new Map();
+  return db.wordProgress.bulkPut(rows)
+    .then(() => markManyDirty('word', rows.map(row => row.word)))
+    .catch(error => console.error('Failed to save word progress', error));
+}
+
 function scheduleFlush() {
   if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    const rows = [...pendingWrites.values()];
-    pendingWrites = new Map();
-    db.wordProgress.bulkPut(rows)
-      .then(() => markManyDirty('word', rows.map(row => row.word)))
-      .catch(error => console.error('Failed to save word progress', error));
-  }, 2000);
+  flushTimer = setTimeout(() => void writePending(), 2000);
+}
+
+/**
+ * Save word progress changed in the last two seconds now (the page is being
+ * left: a mobile browser freezes it right away, and "Đã thuộc" would be lost).
+ */
+export function flushWordProgress(): Promise<void> {
+  return writePending();
+}
+
+/** Streak of an entry; rows synced from another device carry none (see recordExposures). */
+export function streakOf(entry: WordProgress | undefined): number {
+  if (!entry) return 0;
+  return entry.streak ?? Math.max(0, entry.exposures - HINT_EXPOSURES);
 }
 
 function persist(entry: WordProgress) {
@@ -243,7 +267,9 @@ export function canWeave(
   if (state.known.has(word)) return true;
   if (!state.learning.has(word)) return false;
   if (state.metBefore?.has(word)) return true;
-  const from = state.visibleFrom.get(word) ?? state.sessionStart;
+  const readBefore = state.sessionStart?.[chapter];
+  if (readBefore !== undefined && sentence <= readBefore) return false;
+  const from = state.visibleFrom.get(word);
   return !from || chapter > from.chapter || (chapter === from.chapter && sentence > from.sentence);
 }
 
@@ -283,7 +309,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
   progress: new Map(),
   learningSize: readLearningSize(),
   pairings: readPairings(),
-  userLexicon: userPairingIndex(readPairings()),
+  userLexicon: userPairingIndex(activePairings(readPairings())),
   learning: new Set(),
   known: new Set(),
   card: null,
@@ -341,14 +367,16 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     const entry: WordProgress = {
       word,
       status,
-      // Moving a known word back to learning shows the hint again.
-      exposures: status === 'learning' ? 0 : previous?.exposures ?? 0,
+      // Learning again: started (so it keeps a slot) with the hint shown again.
+      exposures: status === 'learning' ? 1 : previous?.exposures ?? 0,
       streak: 0,
       updatedAt: Date.now(),
     };
     progress.set(word, entry);
     persist(entry);
-    set({ progress, ...withSets(get, get().stats, progress, get().learningSize, get().upcoming) });
+    // A word the reader chose to learn again stays in Chinese where it is.
+    const metBefore = status === 'learning' && !get().metBefore.has(word) ? new Set([...get().metBefore, word]) : get().metBefore;
+    set({ progress, metBefore, ...withSets(get, get().stats, progress, get().learningSize, get().upcoming) });
   },
 
   recordExposures: (words) => {
@@ -363,8 +391,10 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
       const before = previous?.exposures ?? 0;
       if (before === 0 && !get().metBefore.has(word)) firstMetThisSession.add(word);
       const exposures = before + 1;
-      // Seen with the meaning hidden (peeking resets this): one more recall in a row.
-      const streak = before >= HINT_EXPOSURES ? (previous?.streak ?? 0) + 1 : 0;
+      // Seen with the meaning hidden (peeking resets this): one more recall in a
+      // row. A row synced from another device has no streak: it equals the
+      // encounters past the hint (peeking lowers the encounters below it).
+      const streak = before >= HINT_EXPOSURES ? streakOf(previous) + 1 : 0;
       const status: WordLearningStatus = streak >= RECALL_STREAK ? 'known' : 'learning';
       if (status === 'known') graduated = true;
       const entry: WordProgress = { word, status, exposures, streak, updatedAt: Date.now() };
@@ -395,6 +425,11 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
   reloadProgress: async () => {
     const rows = await db.wordProgress.toArray();
     const progress = new Map(rows.map(row => [row.word, row]));
+    // Changes made here in the last two seconds are not written yet.
+    for (const entry of pendingWrites.values()) {
+      const stored = progress.get(entry.word);
+      if (!stored || stored.updatedAt <= entry.updatedAt) progress.set(entry.word, entry);
+    }
     set({ progress, metBefore: wordsMetBefore(progress), ...withSets(get, get().stats, progress, get().learningSize, get().upcoming) });
   },
 
@@ -402,18 +437,24 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     const size = readLearningSize();
     if (size !== get().learningSize) set({ learningSize: size, ...withSets(get, get().stats, get().progress, size, get().upcoming) });
     const pairings = readPairings();
-    if (JSON.stringify(pairings) !== JSON.stringify(get().pairings)) set({ pairings, userLexicon: userPairingIndex(pairings) });
+    if (serializePairings(pairings) !== serializePairings(get().pairings)) set({ pairings, userLexicon: userPairingIndex(activePairings(pairings)) });
   },
 
   addPairing: (word, vietnamese) => {
     const rendering = vietnamese.trim().toLowerCase();
     if (!word || !rendering) return;
-    const current = get().pairings[word]?.split('|') ?? [];
+    const current = get().pairings[word]?.v.split('|').filter(Boolean) ?? [];
     if (current.includes(rendering)) return;
-    const pairings = { ...get().pairings, [word]: [...current, rendering].join('|') };
-    try { localStorage.setItem(PAIRINGS_KEY, JSON.stringify(pairings)); } catch { /* still used this session */ }
-    markSettingsChanged();
-    set({ pairings, userLexicon: userPairingIndex(pairings) });
+    const pairings = { ...get().pairings, [word]: { v: [...current, rendering].join('|'), t: Date.now() } };
+    savePairings(pairings);
+    set({ pairings, userLexicon: userPairingIndex(activePairings(pairings)) });
+  },
+
+  removePairing: (word) => {
+    if (!get().pairings[word]?.v) return;
+    const pairings = { ...get().pairings, [word]: { v: '', t: Date.now() } };
+    savePairings(pairings);
+    set({ pairings, userLexicon: userPairingIndex(activePairings(pairings)) });
   },
 
   pairsInSentence: (word, chinese, vietnamese) => {
@@ -435,10 +476,10 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     set({ upcoming: counts, ...withSets(get, get().stats, get().progress, get().learningSize, counts) });
   },
 
-  setSessionStart: (position) => {
+  setSessionStart: (marks) => {
     // Everything met so far now counts as met before the new session.
     firstMetThisSession = new Set();
-    set({ sessionStart: position, visibleFrom: new Map(), metBefore: wordsMetBefore(get().progress) });
+    set({ sessionStart: marks, visibleFrom: new Map(), metBefore: wordsMetBefore(get().progress) });
   },
 
   openCard: (card) => set({ card }),

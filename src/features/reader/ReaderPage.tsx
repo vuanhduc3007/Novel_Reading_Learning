@@ -14,7 +14,7 @@ import { WordCard } from '../immersion/WordCard';
 import { RemotePositionBanner } from './RemotePositionBanner';
 import { useImmersionStore } from '../../stores/immersionStore';
 import { useSyncStore } from '../../stores/syncStore';
-import { currentReadPosition, startExposureTracking, stopExposureTracking } from '../immersion/exposureTracker';
+import { readMarks, startExposureTracking, stopExposureTracking } from '../immersion/exposureTracker';
 import { Skeleton, ErrorBanner } from '../../components';
 import { useTranslationScheduler } from '../translation/useTranslationScheduler';
 import { translationQueue } from '../translation/translationQueue';
@@ -23,7 +23,7 @@ import styles from './ReaderPage.module.css';
 
 export const ReaderPage: React.FC = () => {
   const { bookId } = useParams<{ bookId: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const jumpChapter = searchParams.get('jumpToChapter');
   const jumpSentence = searchParams.get('jumpToSentence');
   
@@ -53,7 +53,7 @@ export const ReaderPage: React.FC = () => {
     let cancelled = false;
     void startExposureTracking(bookId).then(() => {
       // Text up to here was read in earlier sessions: no new words there.
-      if (!cancelled) useImmersionStore.getState().setSessionStart(currentReadPosition(bookId));
+      if (!cancelled) useImmersionStore.getState().setSessionStart(readMarks(bookId));
     });
     return () => {
       cancelled = true;
@@ -106,8 +106,11 @@ export const ReaderPage: React.FC = () => {
       if (Number.isInteger(chapterIndex) && chapterIndex >= 0) {
         jumpToLocation(chapterIndex, jumpSentence);
       }
+      // Consumed: a reload of this page (or the browser restoring the tab
+      // later) must open where the reader is now, not at the bookmark again.
+      setSearchParams({}, { replace: true });
     }
-  }, [isLoading, jumpChapter, jumpSentence, jumpToLocation]);
+  }, [isLoading, jumpChapter, jumpSentence, jumpToLocation, setSearchParams]);
 
   const handleMouseMove = useCallback(() => {
     show();

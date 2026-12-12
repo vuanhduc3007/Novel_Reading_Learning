@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { useReaderStore, CONTENT_WIDTHS } from '../../stores/readerStore';
+import { useReaderStore, CONTENT_WIDTHS, noteUserMoved } from '../../stores/readerStore';
+import { flushWordProgress } from '../../stores/immersionStore';
+import { flushExposureMark } from '../immersion/exposureTracker';
 import { ChapterBlock } from './ChapterBlock';
 import { Skeleton } from '../../components';
 import { ReferenceBanner } from '../immersion/ReferenceBanner';
@@ -32,6 +34,15 @@ function throttle<T extends (...args: any[]) => void>(fn: T, ms: number): Thrott
   return throttled;
 }
 
+/**
+ * The sentence being read is the last one starting at or above this line
+ * (just below the top bar), and a restored position puts that sentence on
+ * this line. Detection and restoration use the same line, so opening the book
+ * finds exactly the sentence that was saved (no drift, nothing hidden under
+ * the top bar).
+ */
+const READING_LINE = 64;
+
 export function ReaderContent() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -51,8 +62,12 @@ export function ReaderContent() {
   const chineseFont = useReaderStore(s => s.chineseFont);
   const jumpTargetChapterIndex = useReaderStore(s => s.jumpTargetChapterIndex);
   const jumpTargetSentenceId = useReaderStore(s => s.jumpTargetSentenceId);
-  const currentSentenceId = useReaderStore(s => s.currentSentenceId);
-  const initialPositionRef = useRef({ chapterIndex: currentChapterIndex, sentenceId: currentSentenceId });
+  // Read once (not subscribed): re-rendering every chapter placeholder on each
+  // sentence change while scrolling is wasted work.
+  const initialPositionRef = useRef({
+    chapterIndex: currentChapterIndex,
+    sentenceId: useReaderStore.getState().currentSentenceId,
+  });
 
   // Actions
   const loadChapterSentences = useReaderStore(s => s.loadChapterSentences);
@@ -229,6 +244,8 @@ export function ReaderContent() {
           .find(element => element.dataset.chapterIndex === String(targetIndex));
       if (targetEl) {
         targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+        // Put the sentence on the reading line, below the top bar.
+        container.scrollTop += targetEl.getBoundingClientRect().top - container.getBoundingClientRect().top - READING_LINE;
         positionRestoredRef.current = true;
         captureAnchor();
         const resolvedSentenceId = sentenceEl?.dataset.sentenceId || chapterSentences[targetChapter.id]?.[0]?.id;
@@ -263,7 +280,8 @@ export function ReaderContent() {
         saveTimerRef.current = null;
       }
       detectRef.current();
-      void saveReadingPosition().then(() => useSyncStore.getState().syncNow());
+      flushExposureMark();
+      void Promise.all([saveReadingPosition(), flushWordProgress()]).then(() => useSyncStore.getState().syncNow());
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();
@@ -284,6 +302,26 @@ export function ReaderContent() {
     };
   }, [saveReadingPosition]);
 
+  // Only the reader's own scrolling counts as reading progress.
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const moved = () => noteUserMoved();
+    const onKey = (event: KeyboardEvent) => {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'Home', 'End'].includes(event.key)) noteUserMoved();
+    };
+    container.addEventListener('wheel', moved, { passive: true });
+    container.addEventListener('touchstart', moved, { passive: true });
+    container.addEventListener('pointerdown', moved, { passive: true });
+    window.addEventListener('keydown', onKey);
+    return () => {
+      container.removeEventListener('wheel', moved);
+      container.removeEventListener('touchstart', moved);
+      container.removeEventListener('pointerdown', moved);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
   // Scroll handler — detect current chapter and sentence
   useEffect(() => {
     const container = scrollRef.current;
@@ -292,39 +330,28 @@ export function ReaderContent() {
     const detect = () => {
       // Layout/placeholder changes during restoration are not user progress.
       if (!positionRestoredRef.current || useReaderStore.getState().jumpTargetChapterIndex !== null) return false;
-      const containerRect = container.getBoundingClientRect();
-      const viewportTop = containerRect.top + 80; // offset for topbar
-
-      // Detect current chapter by finding which chapter element is at viewport top
-      const chapterEls = container.querySelectorAll('[data-chapter-index]');
-      let detectedChapter = currentChapterIndex;
-
-      for (let i = chapterEls.length - 1; i >= 0; i--) {
-        const el = chapterEls[i]!;
-        const rect = el.getBoundingClientRect();
-        if (rect.top <= viewportTop + 50) {
-          detectedChapter = parseInt(el.getAttribute('data-chapter-index') || '0');
-          break;
-        }
+      const line = container.getBoundingClientRect().top + READING_LINE + 2;
+      // The sentence being read: the last one starting at or above the line;
+      // of several starting on the same text line, the first (nothing on that
+      // line is skipped, whatever the width of another device's screen).
+      let current: Element | null = null;
+      let currentTop = 0;
+      for (const el of container.querySelectorAll('[data-sentence-id]')) {
+        const top = el.getBoundingClientRect().top;
+        if (top > line) break;
+        if (current && Math.abs(top - currentTop) < 2) continue;
+        current = el;
+        currentTop = top;
       }
-
-      if (detectedChapter !== currentChapterIndex) {
-        setCurrentChapter(detectedChapter);
-      }
-
-      // Detect current sentence (topmost visible sentence)
-      const sentenceEls = container.querySelectorAll('[data-sentence-id]');
-      for (const el of sentenceEls) {
-        const rect = el.getBoundingClientRect();
-        if (rect.bottom > viewportTop) {
-          const sentenceId = el.getAttribute('data-sentence-id');
-          if (sentenceId) {
-            setCurrentSentence(sentenceId);
-          }
-          break;
-        }
-      }
-
+      current ??= container.querySelector('[data-sentence-id]');
+      const sentenceId = current?.getAttribute('data-sentence-id');
+      // The chapter is the one that sentence belongs to, so a saved position
+      // never pairs one chapter with a sentence of another.
+      const chapterId = current?.getAttribute('data-chapter-id');
+      const { chapters: list } = useReaderStore.getState();
+      const detectedChapter = chapterId ? list.findIndex(chapter => chapter.id === chapterId) : -1;
+      if (detectedChapter >= 0 && detectedChapter !== currentChapterIndex) setCurrentChapter(detectedChapter);
+      if (sentenceId) setCurrentSentence(sentenceId);
       return true;
     };
     detectRef.current = () => { detect(); };
