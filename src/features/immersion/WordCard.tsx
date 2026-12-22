@@ -1,49 +1,66 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Volume2, X, RotateCcw, EyeOff } from 'lucide-react';
-import { useImmersionStore, HINT_EXPOSURES, RECALL_STREAK, streakOf } from '../../stores/immersionStore';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Check, X, RotateCcw, EyeOff } from 'lucide-react';
+import { useImmersionStore, hintStage, HINT_EXPOSURES, RECALL_STREAK, streakOf } from '../../stores/immersionStore';
 import { useDictionaryStore } from '../../stores/dictionaryStore';
+import { useToast } from '../../components/Toast/ToastContext';
+import { usePinyin } from './pinyin';
+import { relatedWords } from './relatedWords';
+import { SpeakButton } from './SpeakButton';
 import styles from './Immersion.module.css';
 
-type PinyinFn = (text: string, options: { toneType: 'symbol'; type: 'array' }) => string[];
-let pinyinLoader: Promise<PinyinFn> | null = null;
-function loadPinyin(): Promise<PinyinFn> {
-  pinyinLoader ??= import('pinyin-pro').then(module => module.pinyin as unknown as PinyinFn);
-  return pinyinLoader;
-}
+/** The card closes once the tapped word has moved this far (scrolling). */
+const MOVED_PX = 8;
+/** Room a quiz card needs once its meaning is shown, so it does not change sides then. */
+const REVEALED_HEIGHT = 340;
 
-function speak(text: string) {
-  try {
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'zh-CN';
-    utterance.rate = 0.8;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
-  } catch {
-    // Speech is optional.
-  }
+/**
+ * A tap outside the card only closes it: the click that follows must not also
+ * open the sentence underneath. Another woven word may still be opened.
+ */
+function swallowNextClick(target: Element) {
+  if (!target.closest('#reader-scroll-container') || target.closest('[data-woven]')) return;
+  const swallow = (event: MouseEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    stop();
+  };
+  // A scroll gesture is not followed by a click.
+  const released = () => setTimeout(stop, 350);
+  const stop = () => {
+    window.removeEventListener('click', swallow, true);
+    window.removeEventListener('pointerup', released, true);
+    window.removeEventListener('pointercancel', stop, true);
+  };
+  window.addEventListener('click', swallow, true);
+  window.addEventListener('pointerup', released, true);
+  window.addEventListener('pointercancel', stop, true);
 }
 
 /** Card for a Chinese word woven into the Vietnamese text. */
 export function WordCard() {
   const card = useImmersionStore(s => s.card);
   const closeCard = useImmersionStore(s => s.closeCard);
+  const revealCard = useImmersionStore(s => s.revealCard);
+  const answerRecall = useImmersionStore(s => s.answerRecall);
   const setStatus = useImmersionStore(s => s.setStatus);
   const data = useImmersionStore(s => s.data);
+  const stats = useImmersionStore(s => s.stats);
   const entry = useImmersionStore(s => (card ? s.progress.get(card.word) : undefined));
   const isKnown = useImmersionStore(s => (card ? s.known.has(card.word) : false));
-  const [pinyin, setPinyin] = useState<string[] | null>(null);
+  const pinyin = usePinyin(card?.word ?? null);
+  const { showToast } = useToast();
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const word = card?.word;
+  const covered = Boolean(card?.quiz && !card.revealed);
 
-  useEffect(() => {
-    setPinyin(null);
-    if (!card) return;
-    let cancelled = false;
-    loadPinyin()
-      .then(fn => { if (!cancelled) setPinyin(fn(card.word, { toneType: 'symbol', type: 'array' })); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [card]);
+  const related = useMemo(() => {
+    if (!word || covered) return [];
+    const { progress } = useImmersionStore.getState();
+    const met = [...progress.values()].filter(item => item.exposures > 0 && item.status !== 'ignored').map(item => item.word);
+    const meanings = new Map((stats?.words ?? []).map(([zh, , vi]) => [zh, vi]));
+    return relatedWords(word, met, other => meanings.get(other), data);
+  }, [word, covered, stats, data]);
 
   useLayoutEffect(() => {
     if (!card || !ref.current) {
@@ -55,24 +72,33 @@ export function WordCard() {
     const margin = 8;
     const left = Math.min(Math.max(margin, card.anchor.x + card.anchor.width / 2 - width / 2), window.innerWidth - width - margin);
     const below = card.anchor.y + card.anchor.height + margin;
-    const top = below + height > window.innerHeight - margin ? Math.max(margin, card.anchor.y - height - margin) : below;
+    const needed = card.quiz ? Math.max(height, REVEALED_HEIGHT) : height;
+    const top = below + needed > window.innerHeight - margin ? Math.max(margin, card.anchor.y - height - margin) : below;
     setPosition({ left, top });
-  }, [card, pinyin]);
+  }, [card, pinyin, related]);
 
   useEffect(() => {
     if (!card) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeCard(); };
     const onPointer = (event: PointerEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) closeCard();
+      const target = event.target as Element;
+      if (!ref.current || ref.current.contains(target)) return;
+      swallowNextClick(target);
+      closeCard();
     };
-    const onScroll = () => closeCard();
+    // Scroll events do not bubble: listen while they are captured. Text kept
+    // in place while the page around it changes height is not scrolling.
+    const onScroll = () => {
+      const { element, anchor } = card;
+      if (!element?.isConnected || Math.abs(element.getBoundingClientRect().top - anchor.y) > MOVED_PX) closeCard();
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onPointer, true);
-    document.getElementById('reader-scroll-container')?.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointerdown', onPointer, true);
-      document.getElementById('reader-scroll-container')?.removeEventListener('scroll', onScroll);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [card, closeCard]);
 
@@ -92,6 +118,22 @@ export function WordCard() {
     closeCard();
     void useDictionaryStore.getState().handleWordClick(card.word);
   };
+  const answer = (remembered: boolean) => {
+    const result = answerRecall(card.word, remembered, card.chapterIndex);
+    // Answered: closing must not count as "not remembered" as well.
+    useImmersionStore.setState({ card: null });
+    if (result === 'known') showToast(`Đã thuộc: ${card.word}`, 'success');
+  };
+  const mark = (status: 'known' | 'learning' | 'ignored') => {
+    setStatus(card.word, status);
+    useImmersionStore.setState({ card: null });
+  };
+
+  const status = isKnown
+    ? 'Đã thuộc. Từ này luôn hiện bằng chữ Hán.'
+    : hintStage(exposures) === 'full'
+      ? `Từ mới · còn ${HINT_EXPOSURES - exposures} lần gặp nữa thì nghĩa mờ dần`
+      : `Đang tự nhớ · ${Math.min(streakOf(entry), RECALL_STREAK)}/${RECALL_STREAK}`;
 
   return (
     <div
@@ -103,53 +145,68 @@ export function WordCard() {
     >
       <div className={styles.cardHeader}>
         <span className={styles.cardWord}>{card.word}</span>
-        <button className={styles.iconButton} onClick={() => speak(card.word)} aria-label="Nghe phát âm" title="Nghe phát âm">
-          <Volume2 size={16} />
-        </button>
+        <SpeakButton text={card.word} className={styles.iconButton} />
         <button className={`${styles.iconButton} ${styles.cardClose}`} onClick={closeCard} aria-label="Đóng">
-          <X size={16} />
+          <X size={20} />
         </button>
       </div>
-      <div className={styles.cardPinyin}>{pinyin ? pinyin.join(' ') : '…'}</div>
-      <div className={styles.cardChars}>
-        {chars.map((char, index) => (
-          <span key={index} className={styles.cardChar}>
-            <span className={styles.cardCharHan}>{char}</span>
-            <span className={styles.cardCharReading}>{readings[index]}</span>
-          </span>
-        ))}
-      </div>
-      <div className={styles.cardMeaning}>
-        <span className={styles.cardLabel}>Nghĩa trong câu:</span> {card.vi}
-      </div>
-      <div className={styles.cardStatus}>
-        {isKnown
-          ? 'Đã thuộc — từ này luôn hiện bằng chữ Hán.'
-          : entry?.status === 'ignored'
-            ? 'Đã bỏ qua từ này.'
-            : exposures < HINT_EXPOSURES
-              ? `Đang học · đã gặp ${exposures} lần · nghĩa sẽ ẩn sau ${HINT_EXPOSURES - exposures} lần nữa`
-              : `Đang tự nhớ · ${streakOf(entry)}/${RECALL_STREAK} lần liên tiếp không cần xem nghĩa thì tính là thuộc`}
-      </div>
-      <div className={styles.cardActions}>
-        {isKnown ? (
-          <button className={styles.cardButton} onClick={() => { setStatus(card.word, 'learning'); closeCard(); }}>
-            <RotateCcw size={14} /> Học lại
-          </button>
-        ) : (
-          <button className={`${styles.cardButton} ${styles.primary}`} onClick={() => { setStatus(card.word, 'known'); closeCard(); }}>
-            <Check size={14} /> Đã nhớ
-          </button>
-        )}
-        <button className={styles.cardButton} onClick={lookUp}>
-          <BookOpen size={14} /> Từ điển
+      <div className={styles.cardPinyin}>{pinyin || '…'}</div>
+      {covered ? (
+        <button className={styles.cover} onClick={revealCard}>
+          <strong>Bạn nhớ nghĩa không?</strong>
+          <span>Bấm để xem</span>
         </button>
-        {!isKnown && (
-          <button className={styles.cardButton} onClick={() => { setStatus(card.word, 'ignored'); closeCard(); }} title="Không chèn từ này nữa">
-            <EyeOff size={14} /> Bỏ qua
-          </button>
-        )}
-      </div>
+      ) : (
+        <>
+          <div className={styles.cardChars}>
+            {chars.map((char, index) => (
+              <span key={index} className={styles.cardChar}>
+                <span className={styles.cardCharHan}>{char}</span>
+                <span className={styles.cardCharReading}>{readings[index]}</span>
+              </span>
+            ))}
+          </div>
+          <div className={styles.cardMeaning}>
+            <span className={styles.cardLabel}>Nghĩa trong câu:</span> {card.vi}
+          </div>
+          {related.length > 0 && (
+            <div className={styles.cardRelated}>
+              <span className={styles.cardLabel}>Từ chung chữ đã gặp:</span>
+              {related.map(item => (
+                <span key={item.word} className={styles.relatedWord}>
+                  <span className={styles.relatedHan}>{item.word}</span> {item.meaning}
+                </span>
+              ))}
+            </div>
+          )}
+          {card.quiz && (
+            <div className={styles.answers}>
+              <button className={styles.answer} onClick={() => answer(false)}>Chưa nhớ</button>
+              <button className={`${styles.answer} ${styles.primary}`} onClick={() => answer(true)}>Nhớ đúng</button>
+            </div>
+          )}
+          <div className={styles.cardStatus}>{status}</div>
+          <div className={styles.cardActions}>
+            {isKnown ? (
+              <button className={styles.cardButton} onClick={() => mark('learning')}>
+                <RotateCcw size={14} /> Học lại
+              </button>
+            ) : (
+              <button className={styles.cardButton} onClick={() => mark('known')} title="Luôn hiện chữ Hán, không hỏi lại">
+                <Check size={14} /> Đã thuộc hẳn
+              </button>
+            )}
+            <button className={styles.cardButton} onClick={lookUp}>
+              <BookOpen size={14} /> Từ điển
+            </button>
+            {!isKnown && (
+              <button className={styles.cardButton} onClick={() => mark('ignored')} title="Không chèn từ này nữa">
+                <EyeOff size={14} /> Bỏ qua
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { useReaderStore } from '../../stores/readerStore';
-import { useImmersionStore, LEARNING_SIZES } from '../../stores/immersionStore';
+import { useImmersionStore, LEARNING_SIZES, newWordsPerChapter, HINT_EXPOSURES } from '../../stores/immersionStore';
 import type { ChineseFont, ContentWidth, ReadingMode, ReadingSize } from '../../types';
 import styles from './ReaderSettingsPanel.module.css';
 
@@ -17,7 +17,10 @@ export const ReaderSettingsPanel: React.FC = () => {
 
   const learningSize = useImmersionStore(s => s.learningSize);
   const setLearningSize = useImmersionStore(s => s.setLearningSize);
-  const learningCount = useImmersionStore(s => s.learning.size);
+  const newCount = useImmersionStore(s => [...s.learning].filter(word => (s.progress.get(word)?.exposures ?? 0) < HINT_EXPOSURES).length);
+  const recallCount = useImmersionStore(s => s.learning.size) - newCount;
+  const recapEnabled = useImmersionStore(s => s.recapEnabled);
+  const setRecapEnabled = useImmersionStore(s => s.setRecapEnabled);
   const knownCount = useImmersionStore(s => s.known.size);
   const statsBuilding = useImmersionStore(s => s.statsBuilding);
 
@@ -63,7 +66,7 @@ export const ReaderSettingsPanel: React.FC = () => {
               </button>
             </div>
             <p className={styles.modeHint}>
-              {readingMode === 'vietnamese_first' && 'Đọc truyện bằng tiếng Việt. Một số từ hay gặp hiện bằng chữ Hán (có nghĩa ở trên); gặp đủ nhiều lần thì nghĩa được ẩn để bạn tự nhớ. Bấm vào chữ Hán để xem pinyin, âm Hán-Việt; bấm vào câu để xem câu gốc.'}
+              {readingMode === 'vietnamese_first' && 'Đọc truyện bằng tiếng Việt. Một số từ hay gặp hiện bằng chữ Hán, có nghĩa ở trên. Gặp nhiều lần thì nghĩa chỉ còn chữ cái đầu, rồi ẩn hẳn. Lúc đó hãy thử nhớ, rồi bấm vào chữ để kiểm tra. Bấm vào câu để xem câu gốc.'}
               {readingMode === 'bilingual' && 'Luôn hiện bản dịch. Dễ đọc nhưng mắt sẽ tự nhảy sang tiếng Việt — học ít hơn bạn nghĩ.'}
               {readingMode === 'chinese_only' && 'Chỉ tiếng Trung. Di chuột/chạm vào từ để tra nghĩa.'}
               {readingMode === 'on_demand' && 'Đọc câu tiếng Trung trước, tự đoán nghĩa, rồi bấm vào dòng mờ để kiểm tra. Cách này giúp nhớ lâu nhất.'}
@@ -87,8 +90,12 @@ export const ReaderSettingsPanel: React.FC = () => {
               <p className={styles.modeHint}>
                 {statsBuilding
                   ? 'Đang thống kê từ trong sách…'
-                  : `Đang học ${learningCount} từ · đã thuộc ${knownCount} từ. Từ mới được chọn theo độ phổ biến trong truyện; khi bạn thuộc một từ, từ tiếp theo sẽ xuất hiện.`}
+                  : `${newCount} từ mới · ${recallCount} từ đang tự nhớ · ${knownCount} từ đã thuộc. Mỗi chương thêm khoảng ${newWordsPerChapter(learningSize)} từ mới, chọn trong những từ hay gặp ở các chương sắp đọc.`}
               </p>
+              <label className={styles.checkRow}>
+                <input type="checkbox" checked={recapEnabled} onChange={event => setRecapEnabled(event.target.checked)} />
+                Nhớ lại 3 từ ở cuối mỗi chương
+              </label>
             </div>
           )}
 

@@ -75,6 +75,12 @@
   border-bottom: 1.5px dotted var(--color-accent);
 }
 
+/* Past its full hint: the reader recalls the meaning. */
+.recalling {
+  color: var(--color-accent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+
 .known {
   color: var(--color-text-primary);
   border-bottom: 1px solid color-mix(in srgb, var(--color-text-tertiary) 40%, transparent);
@@ -97,11 +103,16 @@
   bottom: calc(100% - 0.35em);
   transform: translateX(-50%);
   font-family: var(--font-vietnamese);
-  font-size: 0.5em;
+  font-size: clamp(10px, 0.6em, 13px);
   line-height: 1.2;
   color: var(--color-text-secondary);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Full meanings can be wide: see keepHintsInside. First letters never are. */
+.learning.withHint::after {
+  transform: translateX(calc(-50% + var(--hint-shift, 0px)));
 }
 
 .original {
@@ -151,7 +162,10 @@
   border: none;
   background: none;
   color: var(--color-text-secondary);
-  padding: var(--space-1);
+  min-width: 40px;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
   border-radius: var(--radius-sm);
   cursor: pointer;
   display: inline-flex;
@@ -204,9 +218,69 @@
 }
 
 .cardStatus {
-  margin-top: var(--space-2);
+  margin-top: var(--space-3);
   font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
+}
+
+.cardRelated {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.relatedHan {
+  font-family: var(--font-chinese-reading, var(--font-chinese-serif));
+  font-size: 1.15em;
+}
+
+/* Hides the meaning until the reader has tried to recall it. */
+.cover {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 72px;
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px dashed var(--color-accent);
+  border-radius: var(--radius-sm);
+  background-color: color-mix(in srgb, var(--color-accent) 7%, transparent);
+  color: var(--color-text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cover span {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.answers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.answer {
+  min-height: 44px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.answer:hover {
+  border-color: var(--color-accent);
 }
 
 .cardActions {
@@ -238,12 +312,72 @@
 .primary {
   background-color: var(--color-accent);
   border-color: var(--color-accent);
-  color: #fff;
+  color: var(--color-surface);
 }
 
 .primary:hover {
-  color: #fff;
   opacity: 0.9;
+}
+
+/* === End-of-chapter recall === */
+.recap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: 48px;
+  font-family: var(--font-vietnamese);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.recapOpen {
+  display: block;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.recapStart {
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.recapHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.recapSentence {
+  margin: 0;
+  font-size: calc(var(--reading-vi-size, 15px) * 1.1);
+  line-height: 1.7;
+  color: var(--color-text-primary);
+}
+
+.recapWord {
+  font-family: var(--font-chinese-reading, var(--font-chinese-serif));
+  font-size: 1.3em;
+  color: var(--color-accent);
+}
+
+.recapAnswer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  margin-top: var(--space-3);
+  font-size: var(--text-base);
+  color: var(--color-text-primary);
 }
 
 /* === Banner for reference import / learning summary === */

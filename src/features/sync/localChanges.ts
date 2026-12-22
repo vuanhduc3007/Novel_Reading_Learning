@@ -42,6 +42,7 @@ export const SETTINGS_KEYS = [
   'app-theme',
   'immersion-learning-size',
   'immersion-pairings',
+  'immersion-recap',
 ] as const;
 export const SETTINGS_UPDATED_KEY = 'settings-updated-at';
 

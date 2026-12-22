@@ -74,7 +74,7 @@ export function viSyllables(text: string): ViSyllable[] {
 }
 
 const HAN = /^\p{Script=Han}+$/u;
-const MAX_SPAN_CHARS = 4;
+export const MAX_SPAN_CHARS = 4;
 
 export class HanVietIndex {
   private readonly readingKeys = new Map<string, Set<string>>();

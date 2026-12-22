@@ -25,7 +25,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Marks saved before per-chapter tracking had one furthest position for the book. */
 function normalize(stored: ExposureMark | undefined): ExposureMark {
   if (stored && stored.read && stored.counts && stored.last) {
-    return { read: { ...stored.read }, counts: { ...stored.counts }, last: { ...stored.last } };
+    return { read: { ...stored.read }, counts: { ...stored.counts }, introduced: { ...stored.introduced }, last: { ...stored.last } };
   }
   const legacy = stored as unknown as { chapter?: number; sentence?: number; counts?: Record<string, number> } | undefined;
   if (legacy && typeof legacy.chapter === 'number' && legacy.chapter >= 0) {
@@ -98,10 +98,29 @@ export function countEncounters(forBookId: string, chapter: number, sentence: nu
   }
   const counts = { ...mark.counts, [chapter]: chapterCounts };
   const kept = Object.keys(counts).map(Number).sort((a, b) => Math.abs(a - chapter) - Math.abs(b - chapter));
-  for (const old of kept.slice(COUNTED_CHAPTERS_KEPT)) delete counts[old];
-  mark = { read: { ...mark.read, [chapter]: sentence }, counts, last: { chapter, sentence } };
+  const introduced = { ...mark.introduced };
+  for (const old of kept.slice(COUNTED_CHAPTERS_KEPT)) {
+    delete counts[old];
+    delete introduced[old];
+  }
+  mark = { read: { ...mark.read, [chapter]: sentence }, counts, introduced, last: { chapter, sentence } };
   scheduleSave();
   return counted;
+}
+
+/** These words were just met for the first time, at the current position. */
+export function noteIntroduced(forBookId: string, words: string[]): void {
+  if (forBookId !== bookId || !mark || words.length === 0) return;
+  const { chapter } = mark.last;
+  const before = mark.introduced?.[chapter] ?? [];
+  mark = { ...mark, introduced: { ...mark.introduced, [chapter]: [...new Set([...before, ...words])] } };
+  scheduleSave();
+}
+
+/** Words met for the first time in this chapter (null before tracking starts). */
+export function introducedIn(forBookId: string, chapter: number): string[] | null {
+  if (forBookId !== bookId || !mark) return null;
+  return mark.introduced?.[chapter] ?? [];
 }
 
 export interface ReadingPosition {

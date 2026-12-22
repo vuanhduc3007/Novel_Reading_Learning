@@ -4,9 +4,10 @@ import type { Sentence } from '../../types';
 import { tokenize } from '../../utils/tokenizer';
 import { WordToken } from '../dictionary/WordToken';
 import { translationQueue } from '../translation/translationQueue';
-import { useImmersionStore, HINT_EXPOSURES, canWeave } from '../../stores/immersionStore';
+import { useImmersionStore, canWeave, hintStage, type HintStage } from '../../stores/immersionStore';
+import { ChapterRecap } from './ChapterRecap';
 import { groupParagraphs, readingUnits, type ReadingUnit } from './readingUnits';
-import { matchWords, type WordMatch } from './wordMatcher';
+import { matchWords, MAX_SPAN_CHARS, type WordMatch } from './wordMatcher';
 import { countEncounters } from './exposureTracker';
 import { setNextLookupContext } from '../../stores/dictionaryStore';
 import styles from './Immersion.module.css';
@@ -14,21 +15,33 @@ import styles from './Immersion.module.css';
 // An encounter is counted once per sentence per session, and only for text
 // read for the first time (see exposureTracker).
 const seenSentences = new Set<string>();
-const visibilityCallbacks = new WeakMap<Element, () => void>();
+const visibilityCallbacks = new WeakMap<Element, () => string[]>();
 let observer: IntersectionObserver | null = null;
 
-function observeOnce(element: Element, onVisible: () => void): () => void {
+/**
+ * Calls `onVisible` once when the element comes on screen. It returns the
+ * words to count; they are recorded together after every sentence that came on
+ * screen at the same moment noted what it shows, so recording one never
+ * changes the words or hints of another.
+ */
+function observeOnce(element: Element, onVisible: () => string[]): () => void {
+  const record = (words: string[]) => useImmersionStore.getState().recordExposures(words);
   if (typeof IntersectionObserver === 'undefined') {
-    onVisible();
+    record(onVisible());
     return () => undefined;
   }
   observer ??= new IntersectionObserver(entries => {
-    for (const entry of entries) {
+    // In reading order: a sentence before the furthest one read is not counted.
+    const ordered = entries.length < 2 ? entries : [...entries].sort((a, b) =>
+      (a.target.compareDocumentPosition(b.target) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    const counted: string[] = [];
+    for (const entry of ordered) {
       if (!entry.isIntersecting) continue;
-      visibilityCallbacks.get(entry.target)?.();
+      counted.push(...(visibilityCallbacks.get(entry.target)?.() ?? []));
       visibilityCallbacks.delete(entry.target);
       observer?.unobserve(entry.target);
     }
+    record(counted);
   }, { threshold: 0.6 });
   visibilityCallbacks.set(element, onVisible);
   observer.observe(element);
@@ -38,30 +51,51 @@ function observeOnce(element: Element, onVisible: () => void): () => void {
   };
 }
 
-interface WovenWordProps {
-  match: WordMatch;
+// Hints each sentence showed when it came on screen. They stay while the
+// sentence is mounted, so counting the encounter does not take a hint away
+// before it is read. Written before the encounter is recorded, whose store
+// update then re-renders the words.
+const HINT_ORDER: Record<HintStage, number> = { none: 0, letters: 1, full: 2 };
+const shownHints = new Map<string, Map<string, HintStage>>();
+
+function hintFor(state: ReturnType<typeof useImmersionStore.getState>, word: string, sentenceId: string): HintStage {
+  if (!state.learning.has(word)) return 'none';
+  const now = hintStage(state.progress.get(word)?.exposures ?? 0);
+  const shown = shownHints.get(sentenceId)?.get(word) ?? 'none';
+  return HINT_ORDER[shown] > HINT_ORDER[now] ? shown : now;
 }
 
-const WovenWord = memo(({ match }: WovenWordProps) => {
-  const exposures = useImmersionStore(s => s.progress.get(match.zh)?.exposures ?? 0);
+/** "nguyên thạch" → "n… t…" */
+function firstLetters(text: string): string {
+  return text.trim().split(/\s+/).map(syllable => `${Array.from(syllable)[0] ?? ''}…`).join(' ');
+}
+
+interface WovenWordProps {
+  match: WordMatch;
+  sentenceId: string;
+  chapterIndex: number;
+}
+
+const WovenWord = memo(({ match, sentenceId, chapterIndex }: WovenWordProps) => {
   const learning = useImmersionStore(s => s.learning.has(match.zh));
+  const stage = useImmersionStore(s => hintFor(s, match.zh, sentenceId));
   const openCard = useImmersionStore(s => s.openCard);
-  const peek = useImmersionStore(s => s.peek);
-  const showHint = learning && exposures < HINT_EXPOSURES;
 
   const onClick = (event: React.MouseEvent<HTMLElement>) => {
     event.stopPropagation();
-    if (learning && !showHint) peek(match.zh);
     const rect = event.currentTarget.getBoundingClientRect();
     openCard({
       word: match.zh,
       vi: match.vi,
       kind: match.kind,
       anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      element: event.currentTarget,
+      chapterIndex,
+      quiz: stage !== 'full',
     });
   };
 
-  const className = `${styles.woven} ${learning ? styles.learning : styles.known} ${showHint ? styles.withHint : ''}`;
+  const className = `${styles.woven} ${!learning ? styles.known : stage === 'full' ? styles.learning : styles.recalling} ${stage !== 'none' ? styles.withHint : ''}`;
   // The hint floats above the word so it never widens the Chinese characters.
   return (
     <span
@@ -70,8 +104,9 @@ const WovenWord = memo(({ match }: WovenWordProps) => {
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') onClick(event as unknown as React.MouseEvent<HTMLElement>); }}
       role="button"
       tabIndex={0}
-      data-hint={showHint ? match.vi : undefined}
-      aria-label={showHint ? `${match.zh}: ${match.vi}` : `${match.zh} — bấm để xem nghĩa`}
+      data-woven=""
+      data-hint={stage === 'full' ? match.vi : stage === 'letters' ? firstLetters(match.vi) : undefined}
+      aria-label={stage === 'full' ? `${match.zh}: ${match.vi}` : `${match.zh} — bấm để thử nhớ rồi xem nghĩa`}
     >
       {match.zh}
     </span>
@@ -89,19 +124,25 @@ interface SentenceProps {
 
 const ImmersionSentence = memo(({ chapterIndex, unit, matches, showingOriginal, onToggleOriginal }: SentenceProps) => {
   const ref = useRef<HTMLSpanElement>(null);
-  const recordExposures = useImmersionStore(s => s.recordExposures);
+  // Nothing can be counted before the reading marks and the words are loaded.
+  const tracking = useImmersionStore(s => s.sessionStart !== null && s.ready && s.index !== null && s.bookId === unit.sentence.bookId);
   const { sentence, vietnamese } = unit;
   const words = useMemo(() => matches.map(match => match.zh), [matches]);
 
   useEffect(() => {
     const element = ref.current;
-    if (!element || words.length === 0 || seenSentences.has(sentence.id)) return;
+    // Sentences without woven words count too: they mark how far was read, so
+    // a new word never replaces Vietnamese already on screen.
+    if (!element || !tracking || !vietnamese || seenSentences.has(sentence.id)) return;
     return observeOnce(element, () => {
-      if (seenSentences.has(sentence.id)) return;
+      if (seenSentences.has(sentence.id)) return [];
       seenSentences.add(sentence.id);
-      recordExposures(countEncounters(sentence.bookId, chapterIndex, sentence.index, words));
+      const state = useImmersionStore.getState();
+      shownHints.set(sentence.id, new Map(words.map(word => [word, hintFor(state, word, sentence.id)])));
+      return countEncounters(sentence.bookId, chapterIndex, sentence.index, words);
     });
-  }, [sentence.id, sentence.bookId, sentence.index, chapterIndex, words, recordExposures]);
+  }, [sentence.id, sentence.bookId, sentence.index, chapterIndex, words, tracking, vietnamese]);
+  useEffect(() => () => { shownHints.delete(sentence.id); }, [sentence.id]);
 
   if (unit.merged) {
     return <span ref={ref} data-sentence-id={sentence.id} data-chapter-id={sentence.chapterId} />;
@@ -130,7 +171,7 @@ const ImmersionSentence = memo(({ chapterIndex, unit, matches, showingOriginal, 
   let cursor = 0;
   matches.forEach((match, position) => {
     if (match.viStart > cursor) parts.push(vietnamese.slice(cursor, match.viStart));
-    parts.push(<WovenWord key={position} match={match} />);
+    parts.push(<WovenWord key={position} match={match} sentenceId={sentence.id} chapterIndex={chapterIndex} />);
     cursor = match.viEnd;
   });
   if (cursor < vietnamese.length) parts.push(vietnamese.slice(cursor));
@@ -195,6 +236,48 @@ function Original({ unit, matches }: { unit: ReadingUnit; matches: WordMatch[] }
 
 const NO_MATCHES: WordMatch[] = [];
 
+/** The words of the sentence that may be shown in Chinese, as a cache key. */
+function shownWords(chinese: string, shown: (word: string) => boolean): string {
+  const chars = Array.from(chinese);
+  const found = new Set<string>();
+  for (let start = 0; start < chars.length; start++) {
+    for (let length = 1; length <= MAX_SPAN_CHARS && start + length <= chars.length; length++) {
+      const word = chars.slice(start, start + length).join('');
+      if (shown(word)) found.add(word);
+    }
+  }
+  return [...found].join(' ');
+}
+
+interface CachedMatches {
+  key: string;
+  chinese: string;
+  vietnamese: string;
+  context: unknown[];
+  matches: WordMatch[];
+}
+
+/**
+ * A meaning longer than its word sticks out on both sides; next to the edge of
+ * the page that would cut it off. Moves only the hint (a transform), so no
+ * text is laid out again.
+ */
+function keepHintsInside(chapter: HTMLElement): void {
+  const { left, right } = chapter.getBoundingClientRect();
+  const moves: Array<[HTMLElement, number]> = [];
+  for (const word of chapter.querySelectorAll<HTMLElement>('[data-hint]')) {
+    const box = word.getBoundingClientRect();
+    const half = parseFloat(getComputedStyle(word, '::after').width) / 2;
+    const middle = (box.left + box.right) / 2;
+    if (!half) continue;
+    moves.push([word, Math.max(0, left - (middle - half)) - Math.max(0, middle + half - right)]);
+  }
+  for (const [word, move] of moves) {
+    if (move) word.style.setProperty('--hint-shift', `${move}px`);
+    else word.style.removeProperty('--hint-shift');
+  }
+}
+
 interface ImmersionChapterProps {
   chapterIndex: number;
   sentences: Sentence[];
@@ -212,12 +295,17 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
   const userLexicon = useImmersionStore(s => s.userLexicon);
   const [openOriginals, setOpenOriginals] = useState<Set<string>>(() => new Set());
 
+  const recapEnabled = useImmersionStore(s => s.recapEnabled);
+  const matchCache = useRef(new Map<string, CachedMatches>());
+
   const units = useMemo(() => readingUnits(sentences), [sentences]);
   // What is woven in: known words and words met in earlier sessions
   // everywhere; words new in this session only in text not read before, from
   // where each was introduced. Only words that may be shown here are matched
   // first, so a longer span not shown here cannot take their place; compounds
   // (古月方源 = 古月 + 方源) are matched as their parts (isCompound).
+  // The result depends on the word sets only through the words found in the
+  // sentence, so a new or known word re-matches just the sentences it is in.
   const shownMatches = useMemo(() => {
     const result = new Map<string, WordMatch[]>();
     if (!index) return result;
@@ -226,13 +314,34 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
       if (!unit.vietnamese) continue;
       const sentence = unit.sentence.index;
       const shown = (word: string) => canWeave(word, chapterIndex, sentence, state);
-      const matches = matchWords(unit.chinese, unit.vietnamese, index, { prefer: shown, isFreeWord: word => freeWords.has(word), userLexicon });
-      result.set(unit.sentence.id, matches.filter(match => shown(match.zh)));
+      const key = shownWords(unit.chinese, shown);
+      const context = [index, freeWords, userLexicon];
+      let cached = matchCache.current.get(unit.sentence.id);
+      if (!cached || cached.key !== key || cached.chinese !== unit.chinese || cached.vietnamese !== unit.vietnamese
+        || cached.context.some((value, at) => value !== context[at])) {
+        const matches = key === '' ? NO_MATCHES
+          : matchWords(unit.chinese, unit.vietnamese, index, { prefer: shown, isFreeWord: word => freeWords.has(word), userLexicon })
+            .filter(match => shown(match.zh));
+        cached = { key, chinese: unit.chinese, vietnamese: unit.vietnamese, context, matches };
+        matchCache.current.set(unit.sentence.id, cached);
+      }
+      result.set(unit.sentence.id, cached.matches);
     }
     return result;
   }, [units, index, learning, known, visibleFrom, sessionStart, metBefore, freeWords, userLexicon, chapterIndex]);
 
   const paragraphs = useMemo(() => groupParagraphs(units), [units]);
+
+  const chapterRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const chapter = chapterRef.current;
+    if (!chapter) return;
+    if (typeof ResizeObserver === 'undefined') { keepHintsInside(chapter); return; }
+    // Runs once now, then when the font size, width or text changes.
+    const resize = new ResizeObserver(() => keepHintsInside(chapter));
+    resize.observe(chapter);
+    return () => resize.disconnect();
+  }, [shownMatches]);
 
   const toggleOriginal = useCallback((sentenceId: string) => {
     setOpenOriginals(previous => {
@@ -244,7 +353,7 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
   }, []);
 
   return (
-    <div className={styles.chapter}>
+    <div ref={chapterRef} className={styles.chapter}>
       {paragraphs.map(paragraph => {
         const first = paragraph[0]!.sentence.id;
         const opened = paragraph.filter(unit => openOriginals.has(unit.sentence.id));
@@ -268,6 +377,9 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
           </div>
         );
       })}
+      {recapEnabled && units.length > 0 && (
+        <ChapterRecap chapterIndex={chapterIndex} units={units} matches={shownMatches} />
+      )}
     </div>
   );
 }

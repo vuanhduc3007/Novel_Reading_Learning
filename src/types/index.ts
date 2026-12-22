@@ -57,6 +57,8 @@ export interface ExposureMark {
   read: Record<number, number>;
   /** Encounters counted per word, for the most recently read chapters. */
   counts: Record<number, Record<string, number>>;
+  /** Words met for the first time per chapter (same chapters as counts). */
+  introduced?: Record<number, string[]>;
   /** Where words were last counted: the reader's position. */
   last: { chapter: number; sentence: number };
 }

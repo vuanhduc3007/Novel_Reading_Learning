@@ -86,3 +86,15 @@ test('a mark saved by the older version (one position for the book) is converted
   assert.deepEqual(tracker.countEncounters(BOOK, 2, 31, ['他']), [], 'the old per-chapter cap is kept');
   assert.deepEqual(tracker.countEncounters(BOOK, 2, 20, ['你']), [], 'up to the old mark in its chapter was read');
 });
+
+test('words met for the first time are remembered per chapter', async () => {
+  assert.equal(tracker.introducedIn('another-book', 0), null, 'not tracked');
+  tracker.countEncounters(BOOK, 1, 30, ['古月', '方源']);
+  tracker.noteIntroduced(BOOK, ['古月', '方源']);
+  tracker.noteIntroduced(BOOK, ['古月']);
+  assert.deepEqual(tracker.introducedIn(BOOK, 1), ['古月', '方源']);
+  assert.deepEqual(tracker.introducedIn(BOOK, 2), []);
+  await db.books.update(BOOK, { lastReadChapterIndex: 1, lastReadSentenceId: 's1-30' });
+  await reopen();
+  assert.deepEqual(tracker.introducedIn(BOOK, 1), ['古月', '方源'], 'after a reload too');
+});

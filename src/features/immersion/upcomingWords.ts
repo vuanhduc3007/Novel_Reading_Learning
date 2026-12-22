@@ -3,8 +3,12 @@ import { readingUnits } from './readingUnits';
 import { matchWords, type HanVietIndex } from './wordMatcher';
 import { yieldToMain } from '../../utils/yieldToMain';
 
-/** How many chapters ahead new words are chosen from. */
-export const UPCOMING_CHAPTERS = 10;
+/**
+ * How many chapters new words are chosen from (the current one included).
+ * Few, so that a chosen word is met right away: counted over ten chapters, a
+ * word could hold its place for many chapters before it first appeared.
+ */
+export const UPCOMING_CHAPTERS = 3;
 
 /**
  * How often each matchable word occurs in the chapters about to be read
