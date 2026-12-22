@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { useReaderStore } from '../../stores/readerStore';
 import { useImmersionStore, LEARNING_SIZES, newWordsPerChapter, HINT_EXPOSURES } from '../../stores/immersionStore';
 import type { ChineseFont, ContentWidth, ReadingMode, ReadingSize } from '../../types';
+import { TranslationSection } from './TranslationSection';
 import styles from './ReaderSettingsPanel.module.css';
 
 const SIZES: ReadingSize[] = ['S', 'M', 'L', 'XL', 'XXL'];
@@ -72,6 +73,8 @@ export const ReaderSettingsPanel: React.FC = () => {
               {readingMode === 'on_demand' && 'Đọc câu tiếng Trung trước, tự đoán nghĩa, rồi bấm vào dòng mờ để kiểm tra. Cách này giúp nhớ lâu nhất.'}
             </p>
           </div>
+
+          <TranslationSection />
 
           {readingMode === 'vietnamese_first' && (
             <div className={styles.section}>

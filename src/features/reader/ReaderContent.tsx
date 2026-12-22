@@ -96,16 +96,16 @@ export function ReaderContent() {
     const box = container.getBoundingClientRect();
     const probeY = box.top + Math.min(160, box.height / 3);
     const hit = document.elementFromPoint(box.left + box.width / 2, probeY);
-    let target: Element | null = hit && container.contains(hit)
-      ? hit.closest('[data-sentence-id]') ?? hit.closest('[data-chapter-index]')
-      : null;
+    const inside = hit && container.contains(hit) ? hit : null;
+    let target = inside?.closest('[data-sentence-id]') ?? null;
     if (!target) {
-      for (const element of container.querySelectorAll('[data-sentence-id], [data-chapter-index]')) {
-        if (element.getBoundingClientRect().bottom > probeY) {
-          target = element;
-          break;
-        }
-      }
+      // Between two paragraphs, or something covers the text (the settings
+      // panel). Take the next sentence, not just the chapter: text before it
+      // in the chapter can change height too.
+      const below = (element: Element) => element.getBoundingClientRect().bottom > probeY;
+      const chapter = inside?.closest('[data-chapter-index]')
+        ?? Array.from(container.querySelectorAll('[data-chapter-index]')).find(below);
+      target = (chapter && Array.from(chapter.querySelectorAll('[data-sentence-id]')).find(below)) ?? chapter ?? null;
     }
     if (!target) {
       anchorRef.current = null;
@@ -385,8 +385,9 @@ export function ReaderContent() {
       className={styles.scrollContainer}
       style={sizeStyle}
     >
-      <ReferenceBanner />
       <div ref={contentRef}>
+      {/* Inside, so its size changes do not move the text being read. */}
+      <ReferenceBanner />
       {chapters.map((chapter, index) => {
         const isMounted = index >= mountedRange.start && index <= mountedRange.end;
         const sentences = chapterSentences[chapter.id];

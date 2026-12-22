@@ -8,7 +8,8 @@ import { useToast } from '../../components/Toast/ToastContext';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { deleteBook } from './importEngine';
 import { ImportModal } from './ImportModal';
-import { importReferenceTranslation, removeReferenceTranslation, type ReferenceImportProgress } from '../reference/referenceImport';
+import { removeReferenceTranslation } from '../reference/referenceImport';
+import { useReferenceReload } from '../reference/useReferenceReload';
 import type { Book } from '../../types';
 import styles from './BookDetailPage.module.css';
 import { BookCloudStatus } from '../sync/SyncWidgets';
@@ -55,7 +56,8 @@ export const BookDetailPage: React.FC = () => {
   const { openImportModal } = useLibraryStore();
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const referenceInput = useRef<HTMLInputElement>(null);
-  const [referenceProgress, setReferenceProgress] = useState<ReferenceImportProgress | null>(null);
+  // Shared with the reader: a reload started there goes on here.
+  const { progress: referenceProgress, busy: referenceBusy, load: loadReference } = useReferenceReload(bookId ?? null);
 
   const book = useLiveQuery(
     async () => bookId ? (await db.books.get(bookId)) ?? null : null,
@@ -111,24 +113,10 @@ export const BookDetailPage: React.FC = () => {
     setIsDeleteModalOpen(false);
   };
 
-  const handleReferenceFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReferenceFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || !bookId) return;
-    setReferenceProgress({ percent: 0, detail: 'Đang bắt đầu…' });
-    try {
-      const summary = await importReferenceTranslation(bookId, file, setReferenceProgress);
-      showToast(
-        `Đã ghép bản dịch: ${summary.matchedChapters}/${summary.totalChapters} chương, ` +
-        `${summary.matchedSentences.toLocaleString('vi-VN')} câu` +
-        (summary.sentenceLevelOnly ? ' (nhập lại sách để ghép chính xác hơn theo đoạn)' : ''),
-        'success',
-      );
-    } catch (err: any) {
-      showToast(`Không ghép được bản dịch: ${err.message}`, 'error');
-    } finally {
-      setReferenceProgress(null);
-    }
+    if (file) void loadReference(file);
   };
 
   const handleRemoveReference = async () => {
@@ -250,7 +238,7 @@ export const BookDetailPage: React.FC = () => {
                 hidden
                 onChange={handleReferenceFile}
               />
-              <Button variant="secondary" disabled={!!referenceProgress} onClick={() => referenceInput.current?.click()}>
+              <Button variant="secondary" disabled={referenceBusy} onClick={() => referenceInput.current?.click()}>
                 <FileText size={16} /> {book.referenceTitle ? 'Ghép lại bản dịch' : 'Nhập bản dịch tham khảo'}
               </Button>
               {book.referenceTitle && !referenceProgress && (

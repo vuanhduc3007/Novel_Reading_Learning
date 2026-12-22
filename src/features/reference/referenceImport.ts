@@ -130,7 +130,8 @@ export async function importReferenceTranslation(
   bookId: string,
   file: File,
   onProgress: (progress: ReferenceImportProgress) => void = () => undefined,
-  options: { fromCloud?: boolean } = {},
+  /** `keepStoredFile`: the file is the one already stored, so it is not uploaded again. */
+  options: { fromCloud?: boolean; keepStoredFile?: boolean } = {},
 ): Promise<ReferenceImportSummary> {
   onProgress({ percent: 0, detail: 'Đang đọc file bản dịch…' });
   const parsed = await parseReferenceFile(file, onProgress);
@@ -250,7 +251,7 @@ export async function importReferenceTranslation(
   }
 
   await db.books.update(bookId, { referenceTitle: parsed.title || file.name, referenceVersion: REFERENCE_VERSION });
-  if (!options.fromCloud) {
+  if (!options.fromCloud && !options.keepStoredFile) {
     // A new translation file replaces the one in the account.
     await keepBookFile(bookId, 'reference', file);
     await db.books.update(bookId, { cloudReferencePath: null });

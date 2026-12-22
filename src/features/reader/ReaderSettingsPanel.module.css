@@ -183,3 +183,34 @@
   height: 18px;
   accent-color: var(--color-accent);
 }
+
+.translationText {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.translationActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.translationActions button {
+  min-height: 40px;
+}
+
+.translationTrack {
+  height: 4px;
+  border-radius: var(--radius-full);
+  background-color: var(--color-border);
+  overflow: hidden;
+}
+
+.translationFill {
+  height: 100%;
+  background-color: var(--color-accent);
+  transition: width var(--duration-base) var(--ease-standard);
+}

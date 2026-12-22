@@ -27,7 +27,7 @@
 - Ba chế độ trong phần cài đặt đều có dòng giải thích để người học biết nên dùng chế độ nào.
 
 ### 3.2 Bản dịch tham khảo do người dịch (căn chỉnh tự động)
-Trang chi tiết sách → **"Nhập bản dịch tham khảo"** (EPUB/TXT).
+Trang chi tiết sách → **"Nhập bản dịch tham khảo"** (EPUB/TXT). Khi đang đọc: nút **T** → **Bản dịch** → "Nạp lại bản dịch" (dùng file đã lưu, không phải chọn lại) hoặc "Chọn file khác"; chỗ đang đọc được giữ nguyên.
 - Bản dịch người được ưu tiên hiển thị thay máy dịch: chính xác, tên riêng nhất quán (Phương Nguyên, Xuân Thu Thiền, Cổ Nguyệt…), không tốn request, dùng được khi offline.
 - Bản dịch chỉ lưu trong IndexedDB của trình duyệt, không gửi lên server.
 - **Thuật toán** (`src/features/reference/aligner.ts`):

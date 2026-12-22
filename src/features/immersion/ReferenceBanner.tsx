@@ -1,10 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { FileText, X } from 'lucide-react';
 import { Button } from '../../components';
-import { useToast } from '../../components/Toast/ToastContext';
 import { useReaderStore } from '../../stores/readerStore';
-import { useImmersionStore } from '../../stores/immersionStore';
-import { importReferenceTranslation, REFERENCE_VERSION, type ReferenceImportProgress } from '../reference/referenceImport';
+import { REFERENCE_VERSION } from '../reference/referenceImport';
+import { useReferenceReload } from '../reference/useReferenceReload';
 import styles from './Immersion.module.css';
 
 function dismissKey(bookId: string) {
@@ -25,9 +24,8 @@ export function ReferenceBanner() {
   const referenceTitle = useReaderStore(s => s.referenceTitle);
   const referenceVersion = useReaderStore(s => s.referenceVersion);
   const readingMode = useReaderStore(s => s.readingMode);
-  const { showToast } = useToast();
   const input = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<ReferenceImportProgress | null>(null);
+  const { progress, busy, load } = useReferenceReload(bookId);
   const [dismissed, setDismissed] = useState(() => (bookId ? isDismissed(bookId) : false));
 
   if (!bookId || readingMode === 'chinese_only') return null;
@@ -35,25 +33,10 @@ export function ReferenceBanner() {
   const outdated = Boolean(referenceTitle) && referenceVersion < REFERENCE_VERSION;
   if (!progress && (dismissed || (referenceTitle && !outdated))) return null;
 
-  const onFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const onFile = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
-    setProgress({ percent: 0, detail: 'Đang đọc file…' });
-    try {
-      const summary = await importReferenceTranslation(bookId, file, setProgress);
-      await useReaderStore.getState().reloadBookData();
-      void useImmersionStore.getState().rebuildStats();
-      showToast(
-        `Đã ghép bản dịch "${summary.title}": ${summary.matchedChapters}/${summary.totalChapters} chương, ` +
-        `${summary.matchedSentences.toLocaleString('vi-VN')}/${summary.totalSentences.toLocaleString('vi-VN')} câu.`,
-        'success',
-      );
-    } catch (error) {
-      showToast(`Không ghép được bản dịch: ${error instanceof Error ? error.message : String(error)}`, 'error');
-    } finally {
-      setProgress(null);
-    }
+    if (file) void load(file);
   };
 
   const dismiss = () => {
@@ -85,7 +68,7 @@ export function ReferenceBanner() {
             </p>
           )}
           <div className={styles.bannerActions}>
-            <Button size="sm" onClick={() => input.current?.click()}>
+            <Button size="sm" disabled={busy} onClick={() => input.current?.click()}>
               <FileText size={14} /> Chọn file bản dịch
             </Button>
             <Button size="sm" variant="ghost" onClick={dismiss} aria-label="Ẩn">
