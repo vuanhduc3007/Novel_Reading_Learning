@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useImmersionStore, HINT_EXPOSURES, streakOf } from '../../stores/immersionStore';
+import { useImmersionStore, HINT_EXPOSURES, RECALL_STREAK, streakOf } from '../../stores/immersionStore';
 import { usePinyin } from './pinyin';
 import type { ReadingUnit } from './readingUnits';
 import { SpeakButton } from './SpeakButton';
@@ -7,6 +7,16 @@ import type { WordMatch } from './wordMatcher';
 import styles from './Immersion.module.css';
 
 export const RECAP_WORDS = 3;
+/** Of these, words about to become known: the last check before the app stops asking. */
+const ALMOST_KNOWN_WORDS = 1;
+const ALMOST_KNOWN_STREAK = RECALL_STREAK - 5;
+
+/** Words to ask about, by their streak: one about to become known, then the shakiest. */
+export function recapOrder(words: string[], streak: (word: string) => number): string[] {
+  const shaky = [...words].sort((a, b) => streak(a) - streak(b));
+  const almost = shaky.filter(word => streak(word) >= ALMOST_KNOWN_STREAK).slice(-ALMOST_KNOWN_WORDS);
+  return [...almost, ...shaky.filter(word => !almost.includes(word))];
+}
 
 export interface RecapItem {
   word: string;
@@ -56,12 +66,13 @@ export function ChapterRecap({ chapterIndex, units, matches }: ChapterRecapProps
   const item = items?.[step];
   const pinyin = usePinyin(item?.word ?? null);
 
-  // Words being recalled that were met in this chapter, the shakiest first.
+  // Words being recalled that were met in this chapter.
   const words = new Set<string>();
   for (const list of matches.values()) for (const match of list) words.add(match.zh);
-  const candidates = [...words]
-    .filter(word => learning.has(word) && (progress.get(word)?.exposures ?? 0) >= HINT_EXPOSURES && canAnswer(word, chapterIndex))
-    .sort((a, b) => streakOf(progress.get(a)) - streakOf(progress.get(b)));
+  const candidates = recapOrder(
+    [...words].filter(word => learning.has(word) && (progress.get(word)?.exposures ?? 0) >= HINT_EXPOSURES && canAnswer(word, chapterIndex)),
+    word => streakOf(progress.get(word)),
+  );
 
   const start = () => {
     const sentences = lastSentences(units, matches);

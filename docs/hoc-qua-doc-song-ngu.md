@@ -48,18 +48,28 @@ Người mới học chưa đọc được câu tiếng Trung, nên "Tự đọc
 
 - **Từ nào được cấy:** app tìm trong từng cặp câu (gốc ↔ bản dịch) xem từ Trung nào tương ứng với cụm Việt nào:
   - **Từ Hán-Việt** (chính xác nhất): mỗi chữ Hán phải khớp đúng âm Hán-Việt của âm tiết Việt ở cùng vị trí. Ví dụ 方源 ↔ "Phương Nguyên", 春秋蝉 ↔ "Xuân Thu Thiền", 天罗地网 ↔ "thiên la địa võng", 蛊师 ↔ "cổ sư". Người Việt học nhóm từ này dễ nhất: nghe đã quen, chỉ cần nhận mặt chữ.
-  - **Từ thuần Việt hay gặp:** 你 ↔ "ngươi", 他 ↔ "hắn", 杀 ↔ "giết", 如此 ↔ "như vậy", 能够 ↔ "có thể"… lấy từ một danh sách (`scripts/hanviet-lexicon.json`). Mỗi mục đã được kiểm chứng trên cả bộ truyện. Bản dịch thuần Việt chỉ được dùng cho **cả từ**, không dùng như âm của từng chữ để ghép thành cụm khác.
+  - **Từ thuần Việt hay gặp:** 你 ↔ "ngươi", 他 ↔ "hắn", 杀 ↔ "giết", 如此 ↔ "như vậy", 能够 ↔ "có thể"… lấy từ một danh sách (`scripts/hanviet-lexicon.json`). Mỗi mục đã được kiểm chứng trên cả bộ truyện. Bước kiểm chứng này từng loại oan các từ cơ bản nhất (知道, 说, 不, 有, 已经…) vì nghĩa Việt của chúng cũng dịch cho từ khác. Các từ đó nay nằm trong danh sách duyệt tay `scripts/hanviet-reviewed.json`, luôn được giữ. Bản dịch thuần Việt chỉ được dùng cho **cả từ**, không dùng như âm của từng chữ để ghép thành cụm khác.
 - **Từ ghép không phải từ:** "từ độc lập" là từ 2 chữ trở lên xuất hiện đứng riêng ít nhất 5 lần trong sách (古月, 方源, 族长, 修行). Áp dụng hai quy tắc:
   - Cụm 4 chữ gồm hai từ độc lập (古月方源, 族长古月, 蛊师修行, 一块元石) là hai từ đứng cạnh nhau. App không ghép, không đếm và không đưa nó vào danh sách học; chỉ hai từ thành phần được tính. Từ ghép đã thuộc hoặc đang học từ trước được chuyển sang hai từ thành phần.
   - Một cụm không được cắt ngang một từ độc lập. Ví dụ 长古月博 cắt đôi 族长 trong 族长古月博, nên tên 古月博 được giữ nguyên.
   - Thành ngữ (天罗地网) và tên 3 chữ (古月博) không bị tách, vì các mảnh của chúng không đứng riêng.
+- **Không ghép nửa cụm:**
+  - Bản dịch dài được thử trước: 她 lấy cả "nàng ta", không để lại chữ "ta" thừa.
+  - Một chữ đã có nghĩa thuần Việt chỉ ghép với nghĩa đó. 一 là "một", không ghép với "nhất" (thường là 最 hoặc 第一).
+  - 这 chỉ ghép với "đây" khi sau đó là "là, chính, đúng, cũng".
+  - Chữ nằm trong một cụm khó dịch cố định (一般, 之一, 一直…) không được coi là từ đứng riêng.
 - **Ưu tiên từ đang hiện:** khi ghép, các từ đang học hoặc đã thuộc được tìm trước (theo từng chữ, không phụ thuộc bộ tách từ của trình duyệt). Vì vậy một cụm dài hơn không thể chiếm chỗ của chúng.
-- **Chọn từ mới theo đoạn sắp đọc:** khi có chỗ trống, app đếm tần suất từ trong chương đang đọc và 2 chương kế tiếp, rồi chọn từ xuất hiện dày nhất ở đó. Trước đây đếm 10 chương nên có từ giữ chỗ tới 9 chương mà chưa xuất hiện.
-- **Từ mới đến đều:** mỗi chương thêm khoảng 1/5 số từ học cùng lúc (cỡ 10 → 2 từ), chương đầu tiên gấp đôi. Mô phỏng 40 chương đầu của 蛊真人: tối đa 4 từ mới một chương, 3 chương không có từ mới (cách cũ: 9 từ ở chương đầu, rồi 16 chương không có từ nào).
+- **Chọn từ mới** (`src/features/immersion/chooseWords.ts`): khi có chỗ trống, app xét chương đang đọc và 2 chương kế tiếp.
+  - Điểm của một từ = số lần gặp (tối đa 3 mỗi chương) × log₁₀(số lần trong cả sách / 3 + 1). Nhờ vậy từ gặp đều và dùng cả truyện thắng từ chỉ rộ lên ở một cảnh.
+  - App lấy từ điểm cao nhất thỏa các giới hạn sau: chỉ một tên riêng còn hiện nghĩa; từ ngữ pháp chiếm tối đa khoảng 40% số từ đã gặp (我, 你, 他 được miễn lúc đầu); 20 từ đầu xen kẽ từ Hán-Việt và từ thuần Việt; không thêm từ trùng nghĩa hoặc dễ lẫn với một từ còn mới (但/但是, 能/可以/可能, 他/她, 初阶/中阶).
+  - Không dạy mảnh: chữ đơn hầu như luôn đứng cạnh cùng một chữ (翠 trong 沈翠), số + lượng từ (一块), hoặc một chữ dính vào một từ quen (女蛊师).
+  - Tên riêng được nhận ra nhờ viết hoa giữa câu trong bản dịch.
+  - Đếm cả cuốn sách mất một lúc. Trong lúc chờ (sách mới, hoặc sau khi luật đếm đổi), app đếm riêng 3 chương sắp đọc để áp dụng đủ các giới hạn trên ngay từ những từ đầu tiên.
+- **Từ mới đến đều:** mỗi chương thêm khoảng 1/5 số từ học cùng lúc (cỡ 10 → 2 từ), chương đầu tiên gấp đôi. Mô phỏng 40 chương đầu của 蛊真人 (người đọc không quên, không bấm): 78 từ mới, 54 từ thuộc, không chương nào thiếu từ mới, 7% chỗ học bị trống. Luật cũ chỉ theo số lần xuất hiện: 62 từ, 36 thuộc, 3 chương không có từ mới, 34% chỗ trống.
 - **Mỗi lần chỉ học vài từ mới** (5/10/20/40, mặc định 10). Đây là mức trần, và chỉ tính các từ **còn hiện nghĩa** (từ mới, màu xanh):
   - Khi một từ đã qua giai đoạn hiện nghĩa (đang tự nhớ), nó vẫn hiện chữ Hán cho tới khi thuộc, nhưng nhường chỗ ngay cho một từ mới. Nhờ vậy từ mới không bị chặn trong lúc các từ cũ đang được ôn.
   - Một từ đã bắt đầu học mà không xuất hiện trong các chương sắp đọc thì nhường chỗ cho từ khác, nhưng vẫn hiện chữ Hán ở những chỗ có nó.
-- **Tự đánh dấu đã thuộc:** bấm một từ trong câu gốc tiếng Trung rồi bấm "Đã thuộc – hiện chữ Hán". Nếu app không tự tìm được chữ Việt tương ứng trong câu (ví dụ 担心 ↔ "lo lắng" không phải Hán-Việt), bảng tra từ hiện câu tiếng Việt để người đọc chọn chữ đầu và chữ cuối. Cặp từ này được dùng ở cả cuốn sách và đồng bộ theo cài đặt.
+- **Tự đánh dấu đã thuộc:** bấm một từ trong câu gốc tiếng Trung rồi bấm "Đã thuộc – hiện chữ Hán". Nếu app không tự tìm được chữ Việt tương ứng trong câu (ví dụ 讨厌 ↔ "chán ghét" không phải Hán-Việt), bảng tra từ hiện câu tiếng Việt để người đọc chọn chữ đầu và chữ cuối. Cặp từ này được dùng ở cả cuốn sách và đồng bộ theo cài đặt.
 - **Từ mới không hiện trong phần đã đọc:**
   - Phần đã đọc ở các lần trước (tính tới mốc lúc mở sách) chỉ hiện chữ Hán cho từ đã thuộc.
   - Từ mới được thêm giữa chừng chỉ xuất hiện từ chỗ đang đọc trở đi.
@@ -70,20 +80,22 @@ Người mới học chưa đọc được câu tiếng Trung, nên "Tự đọc
   1. Từ mới: chữ Hán, nghĩa tiếng Việt nhỏ ở trên.
   2. Lần gặp 9–14: chỉ còn chữ cái đầu của nghĩa (元石 → "n… t…").
   3. Sau đó: chỉ còn chữ Hán, người đọc phải tự nhớ nghĩa. Gợi ý đang hiện trong một câu được giữ tới khi câu đó rời khỏi trang, không biến mất giữa lúc đọc.
+     Trong cùng một đoạn, từ lần gặp thứ 4 gợi ý ngắn đi một bậc (nghĩa → chữ cái đầu → không có). Sau 40 câu không gặp, từ câu đang đọc dở khi mở lại sách, hoặc khi người đọc vừa phải bấm xem nghĩa, gợi ý hiện đủ như cũ.
   4. **Đã thuộc:** khi gặp 15 lần liên tiếp mà không cần xem nghĩa (hoặc người đọc bấm "Đã thuộc hẳn"). Từ đã thuộc luôn hiện chữ Hán ở mọi chỗ. Cách tính này đo khả năng nhớ thật, không chỉ số lần nhìn thấy: từ dễ thuộc sau khoảng 23 lần gặp, từ khó ở lại lâu hơn.
-- **Bấm vào chữ Hán** mở thẻ từ: pinyin, nghe phát âm (giọng đọc của trình duyệt), âm Hán-Việt từng chữ, nghĩa trong câu, tối đa 2 từ đã gặp có chung chữ (元石 → 真元), các nút Đã thuộc hẳn / Từ điển / Bỏ qua.
+- **Bấm vào chữ Hán** mở thẻ từ: pinyin, nghe phát âm (giọng đọc của trình duyệt), âm Hán-Việt từng chữ, nghĩa trong câu, tối đa 2 từ đã gặp có chung chữ (蛊师 → 蛊, 元石 → 真元), trật tự từ với các từ đứng ngược tiếng Việt (这, 上…), các nút Đã thuộc hẳn / Từ điển / Bỏ qua.
 - **Đoán trước, xem nghĩa sau:** với từ không còn hiện đủ nghĩa, thẻ che nghĩa lại. Người đọc tự nhớ, bấm để xem, rồi trả lời:
   - "Nhớ đúng": cộng 3 vào số lần gặp và chuỗi nhớ, mỗi từ một lần mỗi chương (giới hạn này chỉ nhớ trong phiên đọc).
   - "Chưa nhớ", hoặc xem nghĩa rồi đóng mà không trả lời: nghĩa hiện lại trong 3 lần gặp tiếp, chuỗi nhớ về 0.
   - Chỉ nghe phát âm, hoặc đóng khi chưa xem nghĩa: không đổi gì.
   - Từ đã thuộc mà trả lời "Chưa nhớ" thì quay lại học.
-- **Cuối chương** có một dòng "Nhớ lại 3 từ vừa gặp": hỏi các từ đang tự nhớ trong câu của chương đó, cách tính như trên. Không tự mở, cuộn qua là bỏ, tắt được trong cài đặt đọc.
-- **Trang Từ vựng** chia nhóm: từ mới, đang tự nhớ (x/15), đã thuộc, đã bỏ qua, đã lưu từ từ điển. Mở một từ để xem câu ví dụ trong các chương đã đọc.
+- **Cuối chương** có một dòng "Nhớ lại 3 từ vừa gặp": hỏi một từ sắp thuộc rồi tới các từ yếu nhất, trong câu của chương đó, cách tính như trên. Không tự mở, cuộn qua là bỏ, tắt được trong cài đặt đọc.
+- **Trang Từ vựng** chia nhóm: từ mới, đang tự nhớ (x/15), đã thuộc, đã bỏ qua, đã lưu từ từ điển. Mỗi nhóm lọc được theo từ thông dụng / từ của truyện / tên riêng. Từ đã bỏ qua mà học lại thì tiếp tục từ số lần gặp cũ. Mở một từ để xem câu ví dụ trong các chương đã đọc.
 - **Bấm vào một câu** để xem câu gốc tiếng Trung ngay bên dưới, với các từ đang học được tô màu. Mỗi từ trong câu gốc vẫn tra được bằng từ điển.
 - **Dữ liệu Hán-Việt** (`src/data/hanviet.json`, khoảng 140 KB, chỉ tải khi cần) được dựng bằng `scripts/build-hanviet.mjs`:
   - Nguồn chính: trường `kVietnamese` của Unicode Unihan, có chuyển âm từ chữ phồn thể sang chữ giản thể.
   - Unihan thiếu nhiều âm, ví dụ 源 chỉ có "nguồn", 春 không có âm nào. Script học thêm từ các cặp câu đã căn chỉnh: nếu các chữ còn lại của một từ đã khớp âm, âm tiết ở vị trí còn lại là âm của chữ đó. Âm chỉ được nhận khi xuất hiện trong ít nhất hai từ khác nhau.
   - Cách học này cũng nhận nhầm cả bản dịch thuần Việt làm âm (事 → "trên", 是 → "là", 母 → "phụ"). Những âm đó tạo ra cụm ghép sai như 事实 ↔ "trên thực". Bước lọc (`scripts/hanviet-phonology.mjs`) dựa vào **quy luật tương ứng âm Hán-Việt – tiếng Phổ thông** (phụ âm đầu, vần, thanh điệu: 年 nián → niên, 时 shí → thời). Quy luật này được học từ các âm có trong từ điển. Âm học thêm nào không theo quy luật đó (một → 一 yī, hai → 两 liǎng) sẽ bị bỏ khỏi danh sách âm. Nếu chữ đó được ghép đứng riêng, bản dịch được chuyển sang danh sách từ thuần Việt. Hiện giữ lại 306 âm, chuyển 18, bỏ 110. Với dữ liệu sẵn có, chạy `node scripts/filter-learned-readings.mjs <thư mục Unihan>`.
+  - Cuối cùng, các mục duyệt tay trong `scripts/hanviet-reviewed.json` được ghép vào: từ cơ bản, âm còn thiếu (碗 oản, 沈 thẩm, 刃 nhận…) và âm Hán-Việt thông dụng để hiển thị (你 nhĩ, không phải "nể"). Sửa file này xong, chạy `node scripts/apply-reviewed.mjs`.
 - **Sách nhập bằng phiên bản cũ** không có thông tin đoạn văn. Khi ghép bản dịch, app ghép theo câu (vẫn đạt 2333/2344 chương), rồi **chia đoạn theo bản Việt**, nên không cần nhập lại sách.
 - Nếu sách chưa có bản dịch người, đầu trang đọc có banner "Chọn file bản dịch" để ghép ngay tại đó.
 

@@ -1,4 +1,4 @@
-import type { HanVietData } from './wordMatcher';
+import { displayReading, type HanVietData } from './wordMatcher';
 
 export interface RelatedWord {
   /** The shared character and its Hán-Việt reading. */
@@ -9,10 +9,12 @@ export interface RelatedWord {
 }
 
 /**
- * Words the reader has already met that share a character with `word`
- * (元石 → 真元, 元海): something familiar to attach a new word to. Only
- * characters of a word whose meaning is its Hán-Việt reading count: there the
- * character really carries that syllable (真元 chân nguyên).
+ * Words the reader has already met that share a character with `word`:
+ * something familiar to attach a new word to.
+ *  - One contained in the other (蛊 → 蛊师, 我 → 我们): the closest relatives.
+ *  - Another word with the same character (元石 → 真元), when its meaning is its
+ *    Hán-Việt reading: there the character really carries that syllable
+ *    (真元 chân nguyên).
  */
 export function relatedWords(
   word: string,
@@ -23,26 +25,27 @@ export function relatedWords(
 ): RelatedWord[] {
   if (!data) return [];
   const chars = [...new Set(Array.from(word))];
-  const found: RelatedWord[] = [];
-  const perChar = new Map<string, number>();
+  const contained: RelatedWord[] = [];
+  const sharing: RelatedWord[] = [];
   for (const other of met) {
-    if (other === word || other.includes(word) || word.includes(other)) continue;
+    if (other === word) continue;
     const otherChars = Array.from(other);
-    if (otherChars.length < 2) continue;
     const char = chars.find(candidate => otherChars.includes(candidate));
-    if (!char) continue;
-    const meaning = meaningOf(other);
-    const syllables = meaning?.split(/\s+/) ?? [];
-    if (!meaning || syllables.length !== otherChars.length) continue;
-    const readings = data.readings[char]?.split('|') ?? [];
+    const meaning = char && meaningOf(other);
+    if (!char || !meaning) continue;
+    if (other.includes(word) || word.includes(other)) {
+      contained.push({ char, reading: displayReading(char, data) ?? '', word: other, meaning });
+      continue;
+    }
+    const syllables = meaning.split(/\s+/);
+    if (syllables.length !== otherChars.length) continue;
     const reading = syllables[otherChars.indexOf(char)]!.toLowerCase();
-    if (!readings.includes(reading)) continue;
-    // One per character first, so both characters of a word get a link.
-    const rank = perChar.get(char) ?? 0;
-    perChar.set(char, rank + 1);
-    if (rank < limit) found.push({ char, reading, word: other, meaning });
+    if ((data.readings[char]?.split('|') ?? []).includes(reading)) sharing.push({ char, reading, word: other, meaning });
   }
+  // The word inside this one before longer ones around it; then one word per
+  // character first, so both characters of a word get a link.
+  contained.sort((a, b) => a.word.length - b.word.length);
   const seen = new Set<string>();
-  const first = found.filter(item => !seen.has(item.char) && seen.add(item.char));
-  return [...first, ...found.filter(item => !first.includes(item))].slice(0, limit);
+  const first = sharing.filter(item => !seen.has(item.char) && seen.add(item.char));
+  return [...contained, ...first, ...sharing.filter(item => !first.includes(item))].slice(0, limit);
 }

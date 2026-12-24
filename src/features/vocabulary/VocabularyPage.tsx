@@ -7,6 +7,7 @@ import type { VocabularyItem } from '../../types';
 import { useImmersionStore } from '../../stores/immersionStore';
 import { groupWords, loadMeanings, type WordGroup } from './learnedWords';
 import { LearnedWordRow } from './LearnedWordRow';
+import { loadWordTopics, type WordTopic } from './wordTopics';
 import styles from './VocabularyPage.module.css';
 
 type Tab = WordGroup | 'saved';
@@ -24,6 +25,11 @@ const EMPTY: Record<Tab, string> = {
   ignored: 'Không có từ nào bị bỏ qua.',
   saved: 'Chưa lưu từ nào. Khi tra từ, nhấn "Thêm vào từ vựng" để lưu lại.',
 };
+const TOPICS: Array<[WordTopic, string]> = [
+  ['common', 'Từ thông dụng'],
+  ['story', 'Từ của truyện'],
+  ['name', 'Tên riêng'],
+];
 /** Rows shown at first, and added by "Xem thêm". */
 const PAGE = 100;
 
@@ -31,8 +37,10 @@ export function VocabularyPage() {
   const items = useLiveQuery(() => db.vocabularyItems.orderBy('addedAt').reverse().toArray());
   const rows = useLiveQuery(() => db.wordProgress.toArray());
   const meanings = useLiveQuery(loadMeanings);
+  const topicOf = useLiveQuery(async () => ({ of: await loadWordTopics().catch(() => null) }))?.of;
   const pairings = useImmersionStore(s => s.pairings);
   const [picked, setPicked] = useState<Tab | null>(null);
+  const [topic, setTopic] = useState<WordTopic | null>(null);
   const [limit, setLimit] = useState(PAGE);
   const groups = useMemo(() => groupWords(rows ?? []), [rows]);
   const met = useMemo(() => (rows ?? []).filter(row => row.exposures > 0 && row.status !== 'ignored').map(row => row.word), [rows]);
@@ -48,7 +56,13 @@ export function VocabularyPage() {
   const tab = picked ?? (['recalling', 'new', 'known', 'saved'] as Tab[]).find(option => countOf(option) > 0) ?? 'new';
   // Then keep it: marking its last word must not switch to another list.
   if (picked === null && countOf(tab) > 0) setPicked(tab);
-  const list = tab === 'saved' ? [] : groups[tab];
+  const group = tab === 'saved' ? [] : groups[tab];
+  const topicCount = (option: WordTopic) => group.filter(entry => topicOf!(entry.word) === option).length;
+  const topics = topicOf ? TOPICS.map(([option, label]) => ({ option, label, count: topicCount(option) })).filter(item => item.count > 0 || item.option === topic) : [];
+  // The picked topic stays when its last word is marked: the list must not
+  // turn into another one under the finger.
+  const filter = topics.length > 1 ? topic : null;
+  const list = filter ? group.filter(entry => topicOf!(entry.word) === filter) : group;
 
   return (
     <div className={styles.container}>
@@ -64,6 +78,7 @@ export function VocabularyPage() {
             aria-pressed={tab === option}
             onClick={() => {
               setPicked(option);
+              setTopic(null);
               setLimit(PAGE);
             }}
           >
@@ -72,6 +87,26 @@ export function VocabularyPage() {
         ))}
       </div>
 
+      {!topicOf && group.length > 0 && <div className={styles.topicsLoading} />}
+      {topics.length > 1 && (
+        <div className={styles.topics} role="group" aria-label="Loại từ">
+          {[{ option: null, label: 'Tất cả', count: group.length }, ...topics].map(({ option, label, count }) => (
+            <button
+              key={label}
+              className={`${styles.topic} ${filter === option ? styles.topicActive : ''}`}
+              aria-pressed={filter === option}
+              onClick={() => {
+                setTopic(option);
+                setLimit(PAGE);
+              }}
+            >
+              {label} {count}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {filter && list.length === 0 && group.length > 0 && <p className={styles.emptyGroup}>Không còn từ nào trong nhóm này.</p>}
       {countOf(tab) === 0 && <p className={styles.emptyGroup}>{EMPTY[tab]}</p>}
 
       {list.length > 0 && (

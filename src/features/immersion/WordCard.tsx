@@ -4,14 +4,31 @@ import { useImmersionStore, hintStage, HINT_EXPOSURES, RECALL_STREAK, streakOf }
 import { useDictionaryStore } from '../../stores/dictionaryStore';
 import { useToast } from '../../components/Toast/ToastContext';
 import { usePinyin } from './pinyin';
+import { MAX_PER_CHAPTER } from './exposureTracker';
 import { relatedWords } from './relatedWords';
 import { SpeakButton } from './SpeakButton';
+import { displayReadings, syllableKey } from './wordMatcher';
 import styles from './Immersion.module.css';
 
 /** The card closes once the tapped word has moved this far (scrolling). */
 const MOVED_PX = 8;
 /** Room a quiz card needs once its meaning is shown, so it does not change sides then. */
 const REVEALED_HEIGHT = 340;
+
+/** Words standing on the other side of their noun than in Vietnamese, with an example. */
+const WORD_ORDER: Record<string, string> = {
+  这: 'Tiếng Trung đặt 这 trước: 这个人 = người này.',
+  那: 'Tiếng Trung đặt 那 trước: 那个人 = người kia.',
+  什么: 'Tiếng Trung đặt 什么 trước danh từ: 什么事 = chuyện gì.',
+  上: 'Tiếng Trung đặt 上 sau danh từ: 山上 = trên núi.',
+  下: 'Tiếng Trung đặt 下 sau danh từ: 山下 = dưới núi.',
+  里: 'Tiếng Trung đặt 里 sau danh từ: 山里 = trong núi.',
+  中: 'Tiếng Trung đặt 中 sau danh từ: 水中 = trong nước.',
+  外: 'Tiếng Trung đặt 外 sau danh từ: 门外 = ngoài cửa.',
+  后: 'Tiếng Trung đặt 后 sau danh từ: 门后 = sau cửa.',
+  大: 'Tiếng Trung đặt 大 trước: 大山 = núi lớn.',
+  小: 'Tiếng Trung đặt 小 trước: 小山 = núi nhỏ.',
+};
 
 /**
  * A tap outside the card only closes it: the click that follows must not also
@@ -106,12 +123,15 @@ export function WordCard() {
 
   const chars = Array.from(card.word);
   const viSyllables = card.vi.split(/\s+/);
-  // A Hán-Việt match pairs every character with the syllable at its position;
-  // otherwise show the dictionary reading of each character.
-  const readings = chars.map((char, index) =>
-    card.kind === 'hanviet' && viSyllables.length === chars.length
-      ? viSyllables[index]!.toLowerCase()
-      : data?.readings[char]?.split('|')[0] ?? '—');
+  // Where the meaning is the Hán-Việt reading (元石 nguyên thạch, 少年 thiếu
+  // niên) every character has the syllable at its position; otherwise show the
+  // usual reading of each character, which is not what the word means.
+  const sounds = viSyllables.length === chars.length && chars.every((char, index) =>
+    data?.readings[char]?.split('|').some(reading => syllableKey(reading) === syllableKey(viSyllables[index]!)));
+  const usual = displayReadings(card.word, data);
+  const readings = chars.map((_, index) => (sounds ? viSyllables[index]!.toLowerCase() : usual[index] ?? '—'));
+  // 这 as "đây" stands alone: there is no noun to put it before.
+  const order = card.vi.toLowerCase() === 'đây' ? undefined : WORD_ORDER[card.word];
   const exposures = entry?.exposures ?? 0;
 
   const lookUp = () => {
@@ -132,7 +152,7 @@ export function WordCard() {
   const status = isKnown
     ? 'Đã thuộc. Từ này luôn hiện bằng chữ Hán.'
     : hintStage(exposures) === 'full'
-      ? `Từ mới · còn ${HINT_EXPOSURES - exposures} lần gặp nữa thì nghĩa mờ dần`
+      ? `Từ mới · đã gặp ${exposures}/${HINT_EXPOSURES} lần (mỗi chương tính nhiều nhất ${MAX_PER_CHAPTER})`
       : `Đang tự nhớ · ${Math.min(streakOf(entry), RECALL_STREAK)}/${RECALL_STREAK}`;
 
   return (
@@ -158,6 +178,7 @@ export function WordCard() {
         </button>
       ) : (
         <>
+          {!sounds && <div className={`${styles.cardLabel} ${styles.cardSounds}`}>Âm Hán-Việt</div>}
           <div className={styles.cardChars}>
             {chars.map((char, index) => (
               <span key={index} className={styles.cardChar}>
@@ -169,6 +190,7 @@ export function WordCard() {
           <div className={styles.cardMeaning}>
             <span className={styles.cardLabel}>Nghĩa trong câu:</span> {card.vi}
           </div>
+          {order && <div className={styles.cardOrder}>{order}</div>}
           {related.length > 0 && (
             <div className={styles.cardRelated}>
               <span className={styles.cardLabel}>Từ chung chữ đã gặp:</span>

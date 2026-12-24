@@ -21,6 +21,22 @@ export interface HanVietData {
   single: string;
   /** Chinese word → Vietnamese renderings separated by "|". */
   lexicon: Record<string, string>;
+  /** The usual Hán-Việt reading of a character (or of a whole word), for display only. */
+  shown?: Record<string, string>;
+  /** Renderings that count only before one of these syllables: 这 is "đây" in "đây là", not in "ở đây". */
+  before?: Record<string, Record<string, string>>;
+  /** Words without one stable translation (一般, 之一), separated by spaces: see restrictToFreeStanding. */
+  phrases?: string;
+}
+
+/** The Hán-Việt reading shown for a character (matching accepts all of its readings). */
+export function displayReading(char: string, data: HanVietData | null | undefined): string | undefined {
+  return data?.shown?.[char] ?? data?.readings[char]?.split('|')[0];
+}
+
+/** The same for every character of a word; some sound different in it (为 in 因为 is "vị"). */
+export function displayReadings(word: string, data: HanVietData | null | undefined): Array<string | undefined> {
+  return data?.shown?.[word]?.split(' ') ?? Array.from(word, char => displayReading(char, data));
 }
 
 export interface WordMatch {
@@ -80,6 +96,8 @@ export class HanVietIndex {
   private readonly readingKeys = new Map<string, Set<string>>();
   private readonly singles: Set<string>;
   private readonly lexicon = new Map<string, string[][]>();
+  private readonly followers = new Map<string[], Set<string>>();
+  private readonly phrases: Set<string>;
 
   constructor(data: HanVietData) {
     for (const [char, value] of Object.entries(data.readings)) {
@@ -87,8 +105,14 @@ export class HanVietIndex {
     }
     this.singles = new Set(Array.from(data.single));
     for (const [word, value] of Object.entries(data.lexicon)) {
-      this.lexicon.set(word, value.split('|').map(phrase => phrase.split(/\s+/).map(syllableKey)));
+      this.lexicon.set(word, value.split('|').map(phrase => {
+        const keys = phrase.split(/\s+/).map(syllableKey);
+        const next = data.before?.[word]?.[phrase];
+        if (next) this.followers.set(keys, new Set(next.split('|').map(syllableKey)));
+        return keys;
+      }));
     }
+    this.phrases = new Set(data.phrases?.split(' '));
   }
 
   readingsOf(char: string): Set<string> | undefined {
@@ -97,7 +121,7 @@ export class HanVietIndex {
 
   /** First reading of every character, e.g. 天罗地网 → "thiên la địa võng". */
   hanViet(word: string, data: HanVietData): string {
-    return Array.from(word, char => data.readings[char]?.split('|')[0] ?? '?').join(' ');
+    return displayReadings(word, data).map(reading => reading ?? '?').join(' ');
   }
 
   isSingleAllowed(char: string): boolean {
@@ -106,6 +130,16 @@ export class HanVietIndex {
 
   lexiconPhrases(word: string): string[][] | undefined {
     return this.lexicon.get(word);
+  }
+
+  /** Syllables one of which must follow this phrase of lexiconPhrases. */
+  followersOf(phrase: string[]): Set<string> | undefined {
+    return this.followers.get(phrase);
+  }
+
+  /** A word that is never matched as such, but whose characters are not words of their own. */
+  isPhrase(word: string): boolean {
+    return this.phrases.has(word);
   }
 }
 
@@ -180,13 +214,13 @@ export interface MatchOptions {
    */
   isFreeWord?: (word: string) => boolean;
   /**
-   * Pairings the reader made (担心 ↔ "lo lắng"), from userPairingIndex: used
+   * Pairings the reader made (讨厌 ↔ "chán ghét"), from userPairingIndex: used
    * like lexicon entries.
    */
   userLexicon?: (word: string) => string[][] | undefined;
 }
 
-/** Turn {word: "lo lắng|lo âu"} into a lookup of syllable keys for MatchOptions.userLexicon. */
+/** Turn {word: "chán ghét|ghét"} into a lookup of syllable keys for MatchOptions.userLexicon. */
 export function userPairingIndex(pairings: Record<string, string>): (word: string) => string[][] | undefined {
   const map = new Map<string, string[][]>();
   for (const [word, value] of Object.entries(pairings)) {
@@ -227,8 +261,9 @@ export function matchWords(
     return own && base ? [...own, ...base] : own ?? base;
   };
   // Words being shown count as free words too (before the book's word
-  // statistics exist, and for words just started).
-  const free = (word: string) => Boolean(options.isFreeWord?.(word) || prefer?.(word));
+  // statistics exist, and for words just started). Phrases do not: a learner
+  // who once started 正是 must still find 方正 in 方正是.
+  const free = (word: string) => Boolean(options.isFreeWord?.(word) || (prefer?.(word) && !index.isPhrase(word)));
   // Free words in this sentence, by character range. A candidate may contain
   // or sit inside one, but not start or end in the middle of one: 长古月博
   // (cutting 族长 in 族长古月博) is not a word.
@@ -284,7 +319,7 @@ export function matchWords(
   };
 
   /** The free Vietnamese span for `text` closest to an unclaimed occurrence of it. */
-  const findSequence = (text: string, keys: Array<Set<string>>): number => {
+  const findSequence = (text: string, keys: Array<Set<string>>, followers?: Set<string>): number => {
     const positions = positionsOf(text);
     let best = -1;
     let bestDistance = Infinity;
@@ -293,6 +328,7 @@ export function matchWords(
       for (let k = 0; k < keys.length; k++) {
         if (used[from + k] || !keys[k]!.has(syllables[from + k]!.key)) continue outer;
       }
+      if (followers && !followers.has(syllables[from + keys.length]?.key ?? '')) continue;
       const at = (from + keys.length / 2) / syllables.length;
       positions.forEach((position, slot) => {
         const distance = Math.abs(at - position);
@@ -333,12 +369,17 @@ export function matchWords(
     }
     return value;
   };
-  // Claiming 方源 also uses up the 方 and 源 inside it.
+  // Claiming 方源 also uses up the 方 and 源 inside it — unless the character
+  // was counted outside words only: claiming 我们 in 我们是人，我是方源 leaves
+  // the second 我 as it is.
+  const freeStanding = new Set<string>();
   const consume = (text: string) => {
     const chars = Array.from(text);
+    const isWord = chars.length > 1 && (free(text) || Boolean(lexiconOf(text)));
     for (let start = 0; start < chars.length; start++) {
       for (let end = start + 1; end <= chars.length; end++) {
         const part = chars.slice(start, end).join('');
+        if (isWord && freeStanding.has(part)) continue;
         remaining.set(part, occurrences(part) - 1);
       }
     }
@@ -355,6 +396,11 @@ export function matchWords(
   // character only counts where it is not part of a word: 我 in 我知道 (知道 is
   // the word) yes, 是 in 但是 no.
   const wordRanges: Array<[number, number]> = [...freeRanges];
+  for (let start = 0; prefer && start < sentenceChars.length; start++) {
+    for (let length = 2; length <= MAX_SPAN_CHARS && start + length <= sentenceChars.length; length++) {
+      if (index.isPhrase(sentenceChars.slice(start, start + length).join(''))) wordRanges.push([start, start + length]);
+    }
+  }
   for (const span of lexiconWords) {
     for (let at = 0; at + span.chars.length <= sentenceChars.length; at++) {
       if (span.chars.every((char, k) => sentenceChars[at + k] === char)) wordRanges.push([at, at + span.chars.length]);
@@ -367,6 +413,7 @@ export function matchWords(
     });
     unclaimed.set(char, positions);
     remaining.set(char, positions.length);
+    freeStanding.add(char);
     return positions.length > 0;
   };
   const preferred = prefer
@@ -379,7 +426,9 @@ export function matchWords(
   for (const spans of passes) {
     // 1. Hán-Việt cognates, longest Chinese span first.
     for (const span of spans) {
-      if (span.chars.length === 1 && !index.isSingleAllowed(span.text)) continue;
+      // A character with a native rendering is taught with that one only:
+      // 一 is "một", not also "nhất" (which mostly translates 最 or 第一).
+      if (span.chars.length === 1 && (!index.isSingleAllowed(span.text) || index.lexiconPhrases(span.text))) continue;
       const keys = span.chars.map(char => index.readingsOf(char));
       if (keys.some(set => !set)) continue;
       while (occurrences(span.text) > 0) {
@@ -396,7 +445,7 @@ export function matchWords(
       if (!phrases) continue;
       for (const phrase of phrases) {
         while (occurrences(span.text) > 0) {
-          const from = findSequence(span.text, phrase.map(key => new Set([key])));
+          const from = findSequence(span.text, phrase.map(key => new Set([key])), index.followersOf(phrase));
           if (from < 0) break;
           claim(span.text, from, phrase.length, 'lexicon');
           consume(span.text);

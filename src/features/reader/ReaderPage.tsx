@@ -14,7 +14,7 @@ import { WordCard } from '../immersion/WordCard';
 import { RemotePositionBanner } from './RemotePositionBanner';
 import { useImmersionStore } from '../../stores/immersionStore';
 import { useSyncStore } from '../../stores/syncStore';
-import { readMarks, startExposureTracking, stopExposureTracking } from '../immersion/exposureTracker';
+import { currentReadPosition, readMarks, startExposureTracking, stopExposureTracking } from '../immersion/exposureTracker';
 import { Skeleton, ErrorBanner } from '../../components';
 import { useTranslationScheduler } from '../translation/useTranslationScheduler';
 import { translationQueue } from '../translation/translationQueue';
@@ -53,7 +53,7 @@ export const ReaderPage: React.FC = () => {
     let cancelled = false;
     void startExposureTracking(bookId).then(() => {
       // Text up to here was read in earlier sessions: no new words there.
-      if (!cancelled) useImmersionStore.getState().setSessionStart(readMarks(bookId));
+      if (!cancelled) useImmersionStore.getState().setSessionStart(readMarks(bookId), currentReadPosition(bookId));
     });
     return () => {
       cancelled = true;

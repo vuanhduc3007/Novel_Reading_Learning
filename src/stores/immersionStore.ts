@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 import { db } from '../db/database';
 import { loadHanViet } from '../features/immersion/hanVietData';
-import { buildBookWordStats, freeWordsOf, STATS_VERSION } from '../features/immersion/wordStats';
+import { buildBookWordStats, buildStatsAhead, freeWordsOf, isCurrent } from '../features/immersion/wordStats';
 import { markManyDirty, markSettingsChanged } from '../features/sync/localChanges';
-import { countUpcomingWords } from '../features/immersion/upcomingWords';
-import { currentReadPosition, introducedIn, noteIntroduced, readMarks, type ReadMarks } from '../features/immersion/exposureTracker';
+import { isLearnable, rankUpcoming, wordFacts, WordMix } from '../features/immersion/chooseWords';
+import { countUpcomingWords, UPCOMING_CHAPTERS, type UpcomingWord } from '../features/immersion/upcomingWords';
+import { currentReadPosition, introducedIn, noteIntroduced, readMarks, type ReadingPosition, type ReadMarks } from '../features/immersion/exposureTracker';
 import { activePairings, parsePairings, PAIRINGS_KEY, serializePairings, type Pairings } from '../features/immersion/pairings';
 import { isCompound, matchWords, userPairingIndex, type HanVietData, type HanVietIndex, type WordMatch } from '../features/immersion/wordMatcher';
 import type { BookWordStats, WordLearningStatus, WordProgress } from '../types';
@@ -14,8 +15,8 @@ import type { BookWordStats, WordLearningStatus, WordProgress } from '../types';
  *
  * The learner reads the Vietnamese translation. A small set of Chinese words
  * appear in Chinese in place of their Vietnamese counterpart:
- *  - new words are the ones occurring most in the next chapters to be read,
- *    so they come back again and again right after being introduced, and
+ *  - new words are useful ones that keep coming back in the next chapters to
+ *    be read (see features/immersion/chooseWords.ts), and
  *    they appear only from the point where they were introduced (text read
  *    in earlier sessions never shows new words);
  *  - first with the Vietnamese meaning shown above them,
@@ -97,6 +98,8 @@ export interface OpenWordCard {
   chapterIndex: number;
   /** The meaning was not visible in the text: ask for it before showing it. */
   quiz: boolean;
+  /** Its hint was cut to the first letters here (see repeatedHint). */
+  shortened?: boolean;
   revealed?: boolean;
 }
 
@@ -120,10 +123,14 @@ interface ImmersionState {
   known: Set<string>;
   card: OpenWordCard | null;
   /** Word frequencies in the chapters about to be read, and where they start. */
-  upcoming: Map<string, number> | null;
+  upcoming: Map<string, UpcomingWord> | null;
   upcomingFrom: number;
+  /** Statistics of those chapters only, while the book's are missing or outdated. */
+  aheadStats: BookWordStats | null;
   /** Per-chapter read marks when this reading session started: text at or before them was read before. */
   sessionStart: ReadMarks | null;
+  /** Where the reader came back to when it started. */
+  resumedAt: ReadingPosition | null;
   /** Learning words chosen during this session, visible only after what had been read then. */
   visibleFrom: Map<string, ReadMarks>;
   /** Words met (seen woven in) before this session: shown everywhere, like known words. */
@@ -132,7 +139,7 @@ interface ImmersionState {
   init: (bookId: string) => Promise<void>;
   /** The reader is now in this chapter: refresh the upcoming-word counts if needed. */
   setReadingChapter: (chapterIndex: number) => Promise<void>;
-  setSessionStart: (marks: ReadMarks | null) => void;
+  setSessionStart: (marks: ReadMarks | null, resumedAt?: ReadingPosition | null) => void;
   rebuildStats: () => Promise<void>;
   setLearningSize: (size: number) => void;
   setStatus: (word: string, status: WordLearningStatus) => void;
@@ -149,6 +156,8 @@ interface ImmersionState {
   canAnswer: (word: string, chapterIndex: number) => boolean;
   /** Words that became known in this visit, with the chapter it happened in. */
   graduated: Map<string, number>;
+  /** Words whose meaning was asked for in this visit: their hint is not shortened (see repeatedHint). */
+  asked: Set<string>;
   recapEnabled: boolean;
   setRecapEnabled: (enabled: boolean) => void;
   openCard: (card: OpenWordCard) => void;
@@ -159,7 +168,7 @@ interface ImmersionState {
   /** Re-read word progress from IndexedDB (after a sync). */
   reloadProgress: () => Promise<void>;
   reloadSettings: () => void;
-  /** Pairings the reader made (担心 ↔ "lo lắng"); synced with the settings. */
+  /** Pairings the reader made (讨厌 ↔ "chán ghét"); synced with the settings. */
   pairings: Pairings;
   /** Lookup for MatchOptions.userLexicon. */
   userLexicon: (word: string) => string[][] | undefined;
@@ -236,6 +245,14 @@ export function hintStage(exposures: number): HintStage {
   return exposures < HINT_EXPOSURES + FADE_EXPOSURES ? 'letters' : 'none';
 }
 
+/**
+ * The hint of a word already shown several times just above: one step less. A
+ * new word keeps its first letters, one past that stage shows nothing.
+ */
+export function repeatedHint(stage: HintStage): HintStage {
+  return stage === 'full' ? 'letters' : 'none';
+}
+
 function persist(entry: WordProgress) {
   pendingWrites.set(entry.word, entry);
   scheduleFlush();
@@ -243,17 +260,19 @@ function persist(entry: WordProgress) {
 
 /**
  * Known words, and the words being learned: those already started stay (so
- * nothing disappears mid-way); free slots go to the words that occur most in
- * the upcoming chapters, then to the book's most frequent words. At most
+ * nothing disappears mid-way); free slots go to the best words of the upcoming
+ * chapters (rankUpcoming) that keep the mix balanced (WordMix), or to the
+ * book's most frequent words while the chapters ahead are unknown. At most
  * `maxNew` words not met yet are included; those in `keep` (chosen before and
  * still ahead) come first, so a choice does not change before it is met.
+ * `factsFrom` are the statistics that tell what kind of word each one is.
  */
 export function computeSets(
   stats: BookWordStats | null,
   progress: Map<string, WordProgress>,
   size: number,
-  upcoming: Map<string, number> | null = null,
-  { maxNew = Infinity, keep }: { maxNew?: number; keep?: Set<string> } = {},
+  upcoming: Map<string, UpcomingWord> | null = null,
+  { maxNew = Infinity, keep, factsFrom = stats }: { maxNew?: number; keep?: Set<string>; factsFrom?: BookWordStats | null } = {},
 ) {
   // Compounds (古月方源 = 古月 + 方源) are never words to learn; one marked
   // known or started before this rule counts for its parts.
@@ -284,7 +303,7 @@ export function computeSets(
   // A started word always stays in Chinese, but one still with its hint takes
   // a slot only while it occurs in the chapters ahead; otherwise rare words
   // would fill every slot.
-  const ahead = (word: string) => (upcoming ? (upcoming.get(word) ?? 0) > 0 : inBook.has(word));
+  const ahead = (word: string) => (upcoming ? upcoming.has(word) : inBook.has(word));
   let slots = 0;
   const keepStarted = (word: string) => {
     if (learning.has(word) || !available(word)) return;
@@ -298,27 +317,29 @@ export function computeSets(
   }
   let added = 0;
   const full = () => slots >= size || added >= maxNew;
+  if (full()) return { known, learning };
+  const facts = wordFacts(factsFrom);
+  const mix = new WordMix(facts);
+  for (const word of known) mix.add(word, false);
+  for (const word of learning) mix.add(word, withHint(word) && ahead(word));
   const addNew = (word: string) => {
-    if (learning.has(word) || !available(word)) return;
     learning.add(word);
+    mix.add(word, true);
     slots++;
     added++;
   };
   for (const word of keep ?? []) {
     if (full()) break;
-    if ((upcoming?.get(word) ?? 0) > 0) addNew(word);
+    if (upcoming?.has(word) && !learning.has(word) && available(word)) addNew(word);
   }
-  if (upcoming) {
-    const soon = [...upcoming].filter(([, count]) => count >= MIN_OCCURRENCES).sort((a, b) => b[1] - a[1]);
-    for (const [word] of soon) {
-      if (full()) break;
-      addNew(word);
-    }
-  }
-  for (const [word, count] of words) {
-    if (full()) break;
-    if (count < MIN_OCCURRENCES) break;
-    addNew(word);
+  const candidates = (upcoming ? rankUpcoming(upcoming, facts) : words.filter(([, count]) => count >= MIN_OCCURRENCES).map(([word]) => word))
+    .filter(word => !learning.has(word) && available(word) && isLearnable(word, facts, part => free.has(part), upcoming?.get(word)));
+  // From the top again for every place: a word passed over because two of its
+  // kind were just added may fit after the next one.
+  while (!full()) {
+    const next = candidates.findIndex(word => mix.allows(word));
+    if (next < 0) break;
+    addNew(candidates.splice(next, 1)[0]!);
   }
   return { known, learning };
 }
@@ -360,7 +381,7 @@ function withSets(
   stats: BookWordStats | null,
   progress: Map<string, WordProgress>,
   size: number,
-  upcoming: Map<string, number> | null,
+  upcoming: Map<string, UpcomingWord> | null,
 ) {
   const { learning: before, known: knownBefore, visibleFrom, bookId, sessionStart, upcomingFrom } = get();
   // No new words until it is known where the reader is and what comes next.
@@ -371,7 +392,8 @@ function withSets(
     for (const entry of progress.values()) if (entry.exposures > 0 || entry.status === 'known') started++;
     maxNew = Math.max(0, newWordsPerChapter(size, started <= introduced.length) - introduced.length);
   }
-  const sets = computeSets(stats, progress, size, upcoming, { maxNew, keep: before });
+  const aheadStats = isCurrent(stats) ? null : get().aheadStats;
+  const sets = computeSets(stats ?? aheadStats, progress, size, upcoming, { maxNew, keep: before, factsFrom: aheadStats ?? stats });
   if (sameSet(sets.learning, before)) sets.learning = before;
   if (sameSet(sets.known, knownBefore)) sets.known = knownBefore;
   const here = bookId ? readMarks(bookId) : null;
@@ -402,10 +424,13 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
   known: new Set(),
   card: null,
   graduated: new Map(),
+  asked: new Set(),
   recapEnabled: readRecapEnabled(),
   upcoming: null,
   upcomingFrom: -1,
+  aheadStats: null,
   sessionStart: null,
+  resumedAt: null,
   visibleFrom: new Map(),
   metBefore: new Set(),
 
@@ -413,7 +438,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     const session = ++initSession;
     if (get().bookId !== bookId) {
       // sessionStart/visibleFrom belong to the reader session (setSessionStart).
-      set({ ready: false, bookId, stats: null, card: null, upcoming: null, upcomingFrom: -1 });
+      set({ ready: false, bookId, stats: null, card: null, upcoming: null, upcomingFrom: -1, aheadStats: null });
     }
     const [{ data, index }, rows, stats] = await Promise.all([
       loadHanViet(),
@@ -423,7 +448,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     if (session !== initSession) return;
     const progress = withPending(rows);
     set({ data, index, progress, metBefore: wordsMetBefore(progress), stats: stats ?? null, freeWords: freeWordsOf(stats?.words ?? []), ready: true, ...withSets(get, stats ?? null, progress, get().learningSize, get().upcoming) });
-    const stale = !stats || stats.version !== STATS_VERSION || stats.words.length < 200 || Date.now() - stats.builtAt > STATS_MAX_AGE_MS;
+    const stale = !isCurrent(stats) || stats.words.length < 200 || Date.now() - stats.builtAt > STATS_MAX_AGE_MS;
     if (stale) await get().rebuildStats();
   },
 
@@ -434,7 +459,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     try {
       const stats = await buildBookWordStats(bookId);
       if (get().bookId !== bookId) return;
-      set({ stats, freeWords: freeWordsOf(stats.words), ...withSets(get, stats, get().progress, get().learningSize, get().upcoming) });
+      set({ stats, aheadStats: null, freeWords: freeWordsOf(stats.words), ...withSets(get, stats, get().progress, get().learningSize, get().upcoming) });
     } catch (error) {
       console.error('Failed to build word statistics', error);
     } finally {
@@ -456,19 +481,22 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
   setStatus: (word, status) => {
     const progress = new Map(get().progress);
     const previous = progress.get(word);
+    // "Bỏ qua" taken back: the word goes on where it was.
+    const restored = status === 'learning' && previous?.status === 'ignored' && previous.exposures > 0;
     const entry: WordProgress = {
       word,
       status,
       // Learning again: started (so it keeps a slot) with the hint shown again.
-      exposures: status === 'learning' ? 1 : previous?.exposures ?? 0,
-      streak: 0,
+      exposures: restored ? previous.exposures : status === 'learning' ? 1 : previous?.exposures ?? 0,
+      streak: status === 'ignored' || restored ? streakOf(previous) : 0,
       updatedAt: Date.now(),
     };
     progress.set(word, entry);
     persist(entry);
     // A word the reader chose to learn again stays in Chinese where it is.
     const metBefore = status === 'learning' && !get().metBefore.has(word) ? new Set([...get().metBefore, word]) : get().metBefore;
-    set({ progress, metBefore, ...withSets(get, get().stats, progress, get().learningSize, get().upcoming) });
+    const asked = status === 'learning' ? new Set(get().asked).add(word) : get().asked;
+    set({ progress, metBefore, asked, ...withSets(get, get().stats, progress, get().learningSize, get().upcoming) });
   },
 
   recordExposures: (words) => {
@@ -524,7 +552,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
         const entry: WordProgress = { word, status: 'learning', exposures: HINT_EXPOSURES - HINT_AGAIN_AFTER_PEEK, streak: 0, updatedAt: Date.now() };
         progress.set(word, entry);
         persist(entry);
-        set({ progress });
+        set({ progress, asked: new Set(get().asked).add(word) });
       } else get().peek(word);
       return 'forgotten';
     }
@@ -562,7 +590,7 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     };
     progress.set(word, entry);
     persist(entry);
-    set({ progress });
+    set({ progress, asked: new Set(get().asked).add(word) });
   },
 
   reloadProgress: async () => {
@@ -613,22 +641,30 @@ export const useImmersionStore = create<ImmersionState>((set, get) => ({
     if (upcoming && chapterIndex === upcomingFrom) return;
     const session = initSession;
     set({ upcomingFrom: chapterIndex });
+    if (!isCurrent(get().stats)) {
+      const aheadStats = await buildStatsAhead(bookId, chapterIndex, UPCOMING_CHAPTERS);
+      if (session !== initSession || get().bookId !== bookId || get().upcomingFrom !== chapterIndex) return;
+      set({ aheadStats, ...(get().stats ? {} : { freeWords: freeWordsOf(aheadStats.words) }) });
+    }
     const free = get().freeWords;
     const counts = await countUpcomingWords(bookId, chapterIndex, index, word => free.has(word));
     if (session !== initSession || get().bookId !== bookId || get().upcomingFrom !== chapterIndex) return;
     set({ upcoming: counts, ...withSets(get, get().stats, get().progress, get().learningSize, counts) });
   },
 
-  setSessionStart: (marks) => {
+  setSessionStart: (marks, resumedAt = null) => {
     // Everything met so far now counts as met before the new session.
     firstMetThisSession = new Set();
-    set({ sessionStart: marks, visibleFrom: new Map(), metBefore: wordsMetBefore(get().progress), graduated: new Map() });
+    set({ sessionStart: marks, resumedAt, visibleFrom: new Map(), metBefore: wordsMetBefore(get().progress), graduated: new Map(), asked: new Set() });
     if (marks) set(withSets(get, get().stats, get().progress, get().learningSize, get().upcoming));
   },
 
   openCard: (card) => {
     get().closeCard();
-    set({ card });
+    // The letters left of the hint were not enough: show it in full again. (A
+    // quiz card asks first; see closeCard.)
+    const needed = card.shortened && !card.quiz && get().learning.has(card.word);
+    set(needed ? { card, asked: new Set(get().asked).add(card.word) } : { card });
   },
   revealCard: () => {
     const { card } = get();

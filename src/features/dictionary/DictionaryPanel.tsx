@@ -29,7 +29,7 @@ export function DictionaryPanel() {
   const canMarkKnown = Boolean(panelWord) && readingMode === 'vietnamese_first' && immersionReady;
 
   // When the app cannot tell which Vietnamese words translate the word in this
-  // sentence (担心 ↔ "lo lắng" is not Hán-Việt), the reader picks them.
+  // sentence (讨厌 ↔ "chán ghét" is not Hán-Việt), the reader picks them.
   const context = panelContext?.vietnamese ? panelContext : null;
   const unpaired = Boolean(canMarkKnown && panelWord && context && !pairsInSentence(panelWord, context.chinese, context.vietnamese));
   const syllables = useMemo(() => (context ? viSyllables(context.vietnamese) : []), [context]);

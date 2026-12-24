@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { X } from 'lucide-react';
 import { useReaderStore } from '../../stores/readerStore';
-import { useImmersionStore, LEARNING_SIZES, newWordsPerChapter, HINT_EXPOSURES } from '../../stores/immersionStore';
+import { useImmersionStore, LEARNING_SIZES, newWordsPerChapter } from '../../stores/immersionStore';
+import { groupWords } from '../vocabulary/learnedWords';
 import type { ChineseFont, ContentWidth, ReadingMode, ReadingSize } from '../../types';
 import { TranslationSection } from './TranslationSection';
 import styles from './ReaderSettingsPanel.module.css';
@@ -18,14 +19,15 @@ export const ReaderSettingsPanel: React.FC = () => {
 
   const learningSize = useImmersionStore(s => s.learningSize);
   const setLearningSize = useImmersionStore(s => s.setLearningSize);
-  const newCount = useImmersionStore(s => [...s.learning].filter(word => (s.progress.get(word)?.exposures ?? 0) < HINT_EXPOSURES).length);
-  const recallCount = useImmersionStore(s => s.learning.size) - newCount;
+  // Counted as on the vocabulary page, so both show the same numbers.
+  const progress = useImmersionStore(s => s.progress);
+  const groups = useMemo(() => (isSettingsOpen ? groupWords([...progress.values()]) : null), [isSettingsOpen, progress]);
+  const soonCount = useImmersionStore(s => [...s.learning].filter(word => (s.progress.get(word)?.exposures ?? 0) === 0).length);
   const recapEnabled = useImmersionStore(s => s.recapEnabled);
   const setRecapEnabled = useImmersionStore(s => s.setRecapEnabled);
-  const knownCount = useImmersionStore(s => s.known.size);
   const statsBuilding = useImmersionStore(s => s.statsBuilding);
 
-  if (!isSettingsOpen) return null;
+  if (!isSettingsOpen || !groups) return null;
 
   return (
     <>
@@ -67,7 +69,7 @@ export const ReaderSettingsPanel: React.FC = () => {
               </button>
             </div>
             <p className={styles.modeHint}>
-              {readingMode === 'vietnamese_first' && 'Đọc truyện bằng tiếng Việt. Một số từ hay gặp hiện bằng chữ Hán, có nghĩa ở trên. Gặp nhiều lần thì nghĩa chỉ còn chữ cái đầu, rồi ẩn hẳn. Lúc đó hãy thử nhớ, rồi bấm vào chữ để kiểm tra. Bấm vào câu để xem câu gốc.'}
+              {readingMode === 'vietnamese_first' && 'Đọc truyện bằng tiếng Việt. Một số từ hay gặp hiện bằng chữ Hán, có nghĩa ở trên. Gặp nhiều lần thì nghĩa chỉ còn chữ cái đầu, rồi ẩn hẳn; từ lặp lại liền nhau cũng chỉ hiện chữ cái đầu. Lúc đó hãy thử nhớ, rồi bấm vào chữ để kiểm tra. Bấm vào câu để xem câu gốc.'}
               {readingMode === 'bilingual' && 'Luôn hiện bản dịch. Dễ đọc nhưng mắt sẽ tự nhảy sang tiếng Việt — học ít hơn bạn nghĩ.'}
               {readingMode === 'chinese_only' && 'Chỉ tiếng Trung. Di chuột/chạm vào từ để tra nghĩa.'}
               {readingMode === 'on_demand' && 'Đọc câu tiếng Trung trước, tự đoán nghĩa, rồi bấm vào dòng mờ để kiểm tra. Cách này giúp nhớ lâu nhất.'}
@@ -93,7 +95,7 @@ export const ReaderSettingsPanel: React.FC = () => {
               <p className={styles.modeHint}>
                 {statsBuilding
                   ? 'Đang thống kê từ trong sách…'
-                  : `${newCount} từ mới · ${recallCount} từ đang tự nhớ · ${knownCount} từ đã thuộc. Mỗi chương thêm khoảng ${newWordsPerChapter(learningSize)} từ mới, chọn trong những từ hay gặp ở các chương sắp đọc.`}
+                  : `${groups.new.length} từ mới · ${groups.recalling.length} từ đang tự nhớ · ${groups.known.length} từ đã thuộc${soonCount > 0 ? ` · ${soonCount} từ sắp gặp` : ''}. Mỗi chương thêm khoảng ${newWordsPerChapter(learningSize)} từ mới, ưu tiên từ thông dụng và còn gặp lại nhiều.`}
               </p>
               <label className={styles.checkRow}>
                 <input type="checkbox" checked={recapEnabled} onChange={event => setRecapEnabled(event.target.checked)} />

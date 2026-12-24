@@ -1,6 +1,6 @@
 /**
  * Pairings the reader made between a Chinese word and its Vietnamese words
- * (担心 ↔ "lo lắng"). Stored in localStorage and synced with the settings.
+ * (讨厌 ↔ "chán ghét"). Stored in localStorage and synced with the settings.
  *
  * Each word carries the time it was last changed, so two devices merge word
  * by word instead of one device's whole list replacing the other's. A removed

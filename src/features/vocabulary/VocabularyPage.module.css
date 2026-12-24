@@ -163,6 +163,37 @@
   color: var(--color-surface);
 }
 
+.topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-3);
+}
+
+/* Keeps the rows in place while the topics load. */
+.topicsLoading {
+  height: 44px;
+  margin-bottom: var(--space-3);
+}
+
+.topic {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.topicActive {
+  color: var(--color-text-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .emptyGroup {
   padding: var(--space-6) 0;
   color: var(--color-text-secondary);
@@ -299,6 +330,12 @@
   background: none;
   color: var(--color-accent);
   font-weight: 600;
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .rowAction {

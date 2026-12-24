@@ -160,11 +160,57 @@ test('a single character being learned is found outside words, whatever the segm
 });
 
 test('a pairing made by the reader is used like a lexicon entry', () => {
-  const zh = '他最担心的事情并没有成真。';
-  const vi = 'Chuyện hắn lo lắng nhất cũng không trở thành sự thật.';
-  const prefer = word => word === '担心';
-  assert.ok(!matcher.matchWords(zh, vi, index, { prefer }).some(match => match.zh === '担心'));
-  const userLexicon = matcher.userPairingIndex({ 担心: 'lo lắng' });
-  const match = matcher.matchWords(zh, vi, index, { prefer, userLexicon }).find(m => m.zh === '担心');
-  assert.equal(match?.vi, 'lo lắng');
+  const zh = '他最讨厌的事情并没有成真。';
+  const vi = 'Chuyện hắn chán ghét nhất cũng không trở thành sự thật.';
+  const prefer = word => word === '讨厌';
+  assert.ok(!matcher.matchWords(zh, vi, index, { prefer }).some(match => match.zh === '讨厌'));
+  const userLexicon = matcher.userPairingIndex({ 讨厌: 'chán ghét' });
+  const match = matcher.matchWords(zh, vi, index, { prefer, userLexicon }).find(m => m.zh === '讨厌');
+  assert.equal(match?.vi, 'chán ghét');
+});
+
+test('the commonest words are in the table, whatever the corpus filter said', async () => {
+  const { reviewed, applyReviewed } = await import('../scripts/hanviet-reviewed.mjs');
+  const { data } = await (await vite.ssrLoadModule('/src/features/immersion/hanVietData.ts')).loadHanViet();
+  for (const [word, renderings] of Object.entries(reviewed.lexicon)) assert.equal(data.lexicon[word], renderings, word);
+  for (const [char, reading] of Object.entries(reviewed.readings)) assert.ok(data.readings[char].split('|').includes(reading), char);
+  assert.deepEqual(JSON.parse(JSON.stringify(applyReviewed(data))), JSON.parse(JSON.stringify(data)), 'applying it again changes nothing');
+  assert.deepEqual(['知道', '说', '不', '有', '已经', '但是'].filter(word => !data.lexicon[word]), []);
+});
+
+test('no half phrases: the whole rendering is replaced, and only by its own word', () => {
+  const weave = (zh, vi, words) => matcher.matchWords(zh, vi, index, { prefer: word => words.includes(word), isFreeWord: word => word === '我们' })
+    .filter(match => words.includes(match.zh)).map(match => `${match.zh}=${match.vi}`);
+  assert.deepEqual(weave('她笑了。', 'Nàng ta cười.', ['她']), ['她=Nàng ta']);
+  // 最 is "nhất", not 一; 一 inside 一般 is not a word.
+  assert.deepEqual(weave('这是最大的一块。', 'Đây là khối lớn nhất.', ['一']), []);
+  assert.deepEqual(weave('像人一般。', 'Giống như một người.', ['一']), []);
+  // 这 is "đây" in "đây là", not in "đến đây".
+  assert.deepEqual(weave('这是人。', 'Đây là người.', ['这']), ['这=Đây']);
+  assert.deepEqual(weave('这人来了。', 'Hắn đến đây rồi.', ['这']), []);
+});
+
+test('a word on its own is still found beside a longer word containing it', () => {
+  const words = ['我', '我们'];
+  const found = matcher.matchWords('我们是人，我是方源。', 'Chúng ta là người, ta là Phương Nguyên.', index, { prefer: word => words.includes(word) });
+  assert.deepEqual(found.filter(match => words.includes(match.zh)).map(match => `${match.zh}=${match.vi}`), ['我们=Chúng ta', '我=ta']);
+});
+
+test('names keep their parts together', () => {
+  const pairs = matcher.matchWords('高碗和沈翠用月刃。', 'Cao Oản và Thẩm Thúy dùng nguyệt nhận.', index).map(match => match.zh);
+  for (const word of ['高碗', '沈翠', '月刃']) assert.ok(pairs.includes(word), pairs.join(', '));
+});
+
+test('a character shows its usual Hán-Việt reading', async () => {
+  const { data } = await (await vite.ssrLoadModule('/src/features/immersion/hanVietData.ts')).loadHanViet();
+  assert.deepEqual(Array.from('你们没这她元', char => matcher.displayReading(char, data)), ['nhĩ', 'môn', 'một', 'giá', 'tha', 'nguyên']);
+});
+
+test('conjunctions and set phrases are replaced whole; 正是 does not cut a name', () => {
+  const weave = (zh, vi, words) => matcher.matchWords(zh, vi, index, { prefer: word => words.includes(word) })
+    .filter(match => words.includes(match.zh)).map(match => `${match.zh}=${match.vi}`);
+  assert.deepEqual(weave('但是方源来了。', 'Thế nhưng Phương Nguyên đã tới.', ['但是']), ['但是=Thế nhưng']);
+  assert.deepEqual(weave('你只能等。', 'Ngươi chỉ có thể chờ.', ['只能']), ['只能=chỉ có thể']);
+  assert.deepEqual(weave('有时候他笑。', 'Đôi khi hắn cười.', ['时候']), []);
+  assert.deepEqual(weave('方正是天才。', 'Phương Chính là thiên tài.', ['方正', '正是']), ['方正=Phương Chính']);
 });

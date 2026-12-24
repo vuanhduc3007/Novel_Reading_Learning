@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown, EyeOff, RotateCcw } from 'lucide-react';
 import type { WordProgress } from '../../types';
 import { flushWordProgress, RECALL_STREAK, streakOf, useImmersionStore } from '../../stores/immersionStore';
 import { loadHanViet, type LoadedHanViet } from '../immersion/hanVietData';
@@ -50,7 +50,7 @@ export function LearnedWordRow({ entry, meaning, meanings, met }: LearnedWordRow
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, word]);
 
-  const mark = async (status: 'known' | 'learning') => {
+  const mark = async (status: 'known' | 'learning' | 'ignored') => {
     // Opened without reading first: the store has no progress loaded yet.
     if (!useImmersionStore.getState().progress.has(word)) await useImmersionStore.getState().reloadProgress();
     useImmersionStore.getState().setStatus(word, status);
@@ -97,7 +97,10 @@ export function LearnedWordRow({ entry, meaning, meanings, met }: LearnedWordRow
           {group === 'known' || group === 'ignored' ? (
             <button className={styles.rowAction} onClick={() => void mark('learning')}><RotateCcw size={14} /> Học lại</button>
           ) : (
-            <button className={styles.rowAction} onClick={() => void mark('known')}><Check size={14} /> Đã thuộc hẳn</button>
+            <div className={styles.rowActions}>
+              <button className={styles.rowAction} onClick={() => void mark('known')}><Check size={14} /> Đã thuộc hẳn</button>
+              <button className={styles.rowAction} onClick={() => void mark('ignored')} title="Không chèn từ này nữa"><EyeOff size={14} /> Bỏ qua</button>
+            </div>
           )}
         </div>
       )}

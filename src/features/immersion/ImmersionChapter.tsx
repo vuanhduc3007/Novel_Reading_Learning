@@ -4,11 +4,11 @@ import type { Sentence } from '../../types';
 import { tokenize } from '../../utils/tokenizer';
 import { WordToken } from '../dictionary/WordToken';
 import { translationQueue } from '../translation/translationQueue';
-import { useImmersionStore, canWeave, hintStage, type HintStage } from '../../stores/immersionStore';
+import { useImmersionStore, canWeave, hintStage, repeatedHint, type HintStage } from '../../stores/immersionStore';
 import { ChapterRecap } from './ChapterRecap';
 import { groupParagraphs, readingUnits, type ReadingUnit } from './readingUnits';
 import { matchWords, MAX_SPAN_CHARS, type WordMatch } from './wordMatcher';
-import { countEncounters } from './exposureTracker';
+import { countEncounters, MAX_PER_CHAPTER } from './exposureTracker';
 import { setNextLookupContext } from '../../stores/dictionaryStore';
 import styles from './Immersion.module.css';
 
@@ -70,15 +70,46 @@ function firstLetters(text: string): string {
   return text.trim().split(/\s+/).map(syllable => `${Array.from(syllable)[0] ?? ''}…`).join(' ');
 }
 
+/** After this many sentences without the word, its hint shows in full again. */
+const REMIND_AFTER = 40;
+
+/**
+ * Which woven words were shown at least MAX_PER_CHAPTER times shortly before:
+ * per sentence, one '1' (repeated) or '0' per match. The same meaning dozens
+ * of times on a page only clutters it. Counting starts again at `resumedAt`,
+ * the sentence a reader came back to.
+ */
+export function repeatedMatches(units: ReadingUnit[], matches: Map<string, WordMatch[]>, resumedAt = -1): Map<string, string> {
+  const seen = new Map<string, { times: number; at: number }>();
+  const result = new Map<string, string>();
+  const resumed = resumedAt < 0 ? -1 : units.findIndex(unit => unit.sentence.index >= resumedAt);
+  units.forEach((unit, at) => {
+    if (at === resumed) seen.clear();
+    let flags = '';
+    for (const { zh } of matches.get(unit.sentence.id) ?? []) {
+      const last = seen.get(zh);
+      const times = last && at - last.at <= REMIND_AFTER ? last.times : 0;
+      flags += times >= MAX_PER_CHAPTER ? '1' : '0';
+      seen.set(zh, { times: times + 1, at });
+    }
+    if (flags) result.set(unit.sentence.id, flags);
+  });
+  return result;
+}
+
 interface WovenWordProps {
   match: WordMatch;
+  /** Shown several times just above: a shorter hint is enough. */
+  repeated: boolean;
   sentenceId: string;
   chapterIndex: number;
 }
 
-const WovenWord = memo(({ match, sentenceId, chapterIndex }: WovenWordProps) => {
+const WovenWord = memo(({ match, repeated, sentenceId, chapterIndex }: WovenWordProps) => {
   const learning = useImmersionStore(s => s.learning.has(match.zh));
-  const stage = useImmersionStore(s => hintFor(s, match.zh, sentenceId));
+  const learnedStage = useImmersionStore(s => hintFor(s, match.zh, sentenceId));
+  const shorten = useImmersionStore(s => repeated && !s.asked.has(match.zh));
+  const stage = shorten ? repeatedHint(learnedStage) : learnedStage;
   const openCard = useImmersionStore(s => s.openCard);
 
   const onClick = (event: React.MouseEvent<HTMLElement>) => {
@@ -91,11 +122,13 @@ const WovenWord = memo(({ match, sentenceId, chapterIndex }: WovenWordProps) => 
       anchor: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
       element: event.currentTarget,
       chapterIndex,
-      quiz: stage !== 'full',
+      // A new word is not asked for yet, even where its hint is shortened.
+      quiz: learnedStage !== 'full',
+      shortened: shorten,
     });
   };
 
-  const className = `${styles.woven} ${!learning ? styles.known : stage === 'full' ? styles.learning : styles.recalling} ${stage !== 'none' ? styles.withHint : ''}`;
+  const className = `${styles.woven} ${!learning ? styles.known : learnedStage === 'full' ? styles.learning : styles.recalling} ${stage !== 'none' ? styles.withHint : ''}`;
   // The hint floats above the word so it never widens the Chinese characters.
   return (
     <span
@@ -106,7 +139,7 @@ const WovenWord = memo(({ match, sentenceId, chapterIndex }: WovenWordProps) => 
       tabIndex={0}
       data-woven=""
       data-hint={stage === 'full' ? match.vi : stage === 'letters' ? firstLetters(match.vi) : undefined}
-      aria-label={stage === 'full' ? `${match.zh}: ${match.vi}` : `${match.zh} — bấm để thử nhớ rồi xem nghĩa`}
+      aria-label={stage === 'full' ? `${match.zh}: ${match.vi}` : learnedStage === 'full' ? `${match.zh} — bấm để xem nghĩa` : `${match.zh} — bấm để thử nhớ rồi xem nghĩa`}
     >
       {match.zh}
     </span>
@@ -118,11 +151,12 @@ interface SentenceProps {
   chapterIndex: number;
   unit: ReadingUnit;
   matches: WordMatch[];
+  repeated: string;
   showingOriginal: boolean;
   onToggleOriginal: (sentenceId: string) => void;
 }
 
-const ImmersionSentence = memo(({ chapterIndex, unit, matches, showingOriginal, onToggleOriginal }: SentenceProps) => {
+const ImmersionSentence = memo(({ chapterIndex, unit, matches, repeated, showingOriginal, onToggleOriginal }: SentenceProps) => {
   const ref = useRef<HTMLSpanElement>(null);
   // Nothing can be counted before the reading marks and the words are loaded.
   const tracking = useImmersionStore(s => s.sessionStart !== null && s.ready && s.index !== null && s.bookId === unit.sentence.bookId);
@@ -171,7 +205,7 @@ const ImmersionSentence = memo(({ chapterIndex, unit, matches, showingOriginal, 
   let cursor = 0;
   matches.forEach((match, position) => {
     if (match.viStart > cursor) parts.push(vietnamese.slice(cursor, match.viStart));
-    parts.push(<WovenWord key={position} match={match} sentenceId={sentence.id} chapterIndex={chapterIndex} />);
+    parts.push(<WovenWord key={position} match={match} repeated={repeated[position] === '1'} sentenceId={sentence.id} chapterIndex={chapterIndex} />);
     cursor = match.viEnd;
   });
   if (cursor < vietnamese.length) parts.push(vietnamese.slice(cursor));
@@ -289,6 +323,8 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
   const learning = useImmersionStore(s => s.learning);
   const known = useImmersionStore(s => s.known);
   const sessionStart = useImmersionStore(s => s.sessionStart);
+  const resumedAt = useImmersionStore(s => (s.resumedAt?.chapter === chapterIndex ? s.resumedAt.sentence : undefined));
+  const asked = useImmersionStore(s => s.asked);
   const visibleFrom = useImmersionStore(s => s.visibleFrom);
   const metBefore = useImmersionStore(s => s.metBefore);
   const freeWords = useImmersionStore(s => s.freeWords);
@@ -330,6 +366,7 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
     return result;
   }, [units, index, learning, known, visibleFrom, sessionStart, metBefore, freeWords, userLexicon, chapterIndex]);
 
+  const repeated = useMemo(() => repeatedMatches(units, shownMatches, resumedAt), [units, shownMatches, resumedAt]);
   const paragraphs = useMemo(() => groupParagraphs(units), [units]);
 
   const chapterRef = useRef<HTMLDivElement>(null);
@@ -337,11 +374,12 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
     const chapter = chapterRef.current;
     if (!chapter) return;
     if (typeof ResizeObserver === 'undefined') { keepHintsInside(chapter); return; }
-    // Runs once now, then when the font size, width or text changes.
+    // Runs once now (also when a shortened hint grew back), then when the font
+    // size, width or text changes.
     const resize = new ResizeObserver(() => keepHintsInside(chapter));
     resize.observe(chapter);
     return () => resize.disconnect();
-  }, [shownMatches]);
+  }, [shownMatches, asked]);
 
   const toggleOriginal = useCallback((sentenceId: string) => {
     setOpenOriginals(previous => {
@@ -366,6 +404,7 @@ export function ImmersionChapter({ chapterIndex, sentences }: ImmersionChapterPr
                   chapterIndex={chapterIndex}
                   unit={unit}
                   matches={shownMatches.get(unit.sentence.id) ?? NO_MATCHES}
+                  repeated={repeated.get(unit.sentence.id) ?? ''}
                   showingOriginal={openOriginals.has(unit.sentence.id)}
                   onToggleOriginal={toggleOriginal}
                 />

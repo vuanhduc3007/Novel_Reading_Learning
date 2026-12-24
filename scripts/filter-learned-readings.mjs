@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filterLearnedReadings, PHONOLOGY_THRESHOLD } from './hanviet-phonology.mjs';
+import { applyReviewed } from './hanviet-reviewed.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [unihanDir] = process.argv.slice(2);
@@ -60,7 +61,7 @@ const inDictionary = (char, reading) => {
 const dataPath = path.join(root, 'src/data/hanviet.json');
 const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'));
 const result = filterLearnedReadings(data, (char, reading) => !inDictionary(char, reading));
-fs.writeFileSync(dataPath, JSON.stringify(data));
+fs.writeFileSync(dataPath, JSON.stringify(applyReviewed(data)));
 
 const list = pairs => pairs.map(([char, reading]) => `${char} ${reading}`).join(', ');
 console.log(`threshold ${PHONOLOGY_THRESHOLD}: kept ${result.kept.length} learned readings, moved ${result.toLexicon.length} to the lexicon, dropped ${result.dropped.length}`);

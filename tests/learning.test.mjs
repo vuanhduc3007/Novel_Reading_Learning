@@ -22,11 +22,14 @@ after(async () => {
 
 const stats = { bookId: 'b', builtAt: 0, words: [['方源', 900, ''], ['他', 500, ''], ['蛊', 300, ''], ['古月', 200, '']] };
 
+/** Upcoming counts, as if spread evenly over the three chapters ahead. */
+const ahead = entries => new Map(entries.map(([word, count]) => [word, { count, spread: Math.min(count, 9) }]));
+
 test('new words come from the upcoming chapters first; started words stay', () => {
   const progress = new Map([['他', { word: '他', status: 'learning', exposures: 3, updatedAt: 0 }]]);
-  const upcoming = new Map([['古月', 40], ['蛊', 12], ['方源', 2], ['他', 1]]);
+  const upcoming = ahead([['古月', 40], ['蛊', 12], ['方源', 2], ['他', 1]]);
   const { learning } = store.computeSets(stats, progress, 3, upcoming);
-  assert.deepEqual([...learning], ['他', '古月', '蛊'], 'started 他, then densest upcoming; 方源 is rare ahead');
+  assert.deepEqual([...learning], ['他', '蛊', '古月'], 'started 他, then steady words, the commoner in the book first; 方源 is rare ahead');
   const { learning: whole } = store.computeSets(stats, new Map(), 2, null);
   assert.deepEqual([...whole], ['方源', '他'], 'without upcoming counts: whole-book frequency');
 });
@@ -83,7 +86,7 @@ test('a word met in an earlier session shows in Chinese in text read before too'
 
 test('a compound is never a word to learn; one known before counts for its parts', () => {
   const compoundStats = { bookId: 'b', builtAt: 0, words: [['古月方源', 950, ''], ['方源', 900, ''], ['古月', 200, ''], ['他', 100, '']] };
-  const { learning } = store.computeSets(compoundStats, new Map(), 2, new Map([['古月方源', 50], ['古月', 30]]));
+  const { learning } = store.computeSets(compoundStats, new Map(), 2, ahead([['古月方源', 50], ['古月', 30]]));
   assert.ok(!learning.has('古月方源'));
   const progress = new Map([['古月方源', { word: '古月方源', status: 'known', exposures: 30, updatedAt: 0 }]]);
   const { known, learning: rest } = store.computeSets(compoundStats, progress, 2, null);
@@ -99,7 +102,7 @@ test('only words still shown with their meaning, and occurring ahead, take a slo
     // Started with its hint, but not in the chapters ahead: takes no slot.
     ['学堂', { word: '学堂', status: 'learning', exposures: 2, updatedAt: 0 }],
   ]);
-  const upcoming = new Map([['他', 30], ['蛊', 20], ['古月', 10], ['方源', 5]]);
+  const upcoming = ahead([['他', 30], ['蛊', 20], ['古月', 10], ['方源', 5]]);
   const { learning } = store.computeSets(words, progress, 2, upcoming);
   assert.ok(learning.has('方源'), 'a word being recalled stays in Chinese');
   assert.ok(learning.has('学堂'), 'a started word stays in Chinese where it occurs');
@@ -111,7 +114,7 @@ test('"Học lại" keeps the word in Chinese even when every slot is taken', ()
   const book = { bookId: 'b', builtAt: 0, version: 2, words: [['方源', 900, ''], ['他', 500, ''], ['蛊', 300, ''], ['古月', 200, ''], ['学堂', 150, ''], ['家老', 140, '']] };
   useImmersionStore.setState({
     bookId: 'b', stats: book, learningSize: 5, metBefore: new Set(),
-    upcoming: new Map([['他', 50], ['蛊', 40], ['古月', 30], ['学堂', 20], ['家老', 10], ['方源', 9]]),
+    upcoming: ahead([['他', 50], ['蛊', 40], ['古月', 30], ['学堂', 20], ['家老', 10], ['方源', 9]]),
     progress: new Map([['方源', { word: '方源', status: 'known', exposures: 30, updatedAt: 0 }]]),
   });
   useImmersionStore.getState().setLearningSize(5);
@@ -146,12 +149,12 @@ test('pairings: added, removed, and merged word by word', async () => {
 });
 
 test('new words come a few at a time; a choice stays until the word is met', () => {
-  const upcoming = new Map([['古月', 40], ['蛊', 12], ['方源', 9], ['他', 5]]);
+  const upcoming = ahead([['古月', 40], ['蛊', 12], ['方源', 9], ['他', 5]]);
   const { learning } = store.computeSets(stats, new Map(), 10, upcoming, { maxNew: 2 });
-  assert.deepEqual([...learning], ['古月', '蛊']);
+  assert.deepEqual([...learning], ['方源', '蛊']);
   const { learning: later } = store.computeSets(stats, new Map(), 10, upcoming, { maxNew: 2, keep: new Set(['他']) });
-  assert.deepEqual([...later], ['他', '古月'], 'chosen before and still ahead');
-  const { learning: gone } = store.computeSets(stats, new Map(), 10, new Map([['蛊', 12]]), { maxNew: 1, keep: new Set(['他']) });
+  assert.deepEqual([...later], ['他', '方源'], 'chosen before and still ahead');
+  const { learning: gone } = store.computeSets(stats, new Map(), 10, ahead([['蛊', 12]]), { maxNew: 1, keep: new Set(['他']) });
   assert.deepEqual([...gone], ['蛊'], 'no longer ahead: replaced');
   assert.equal(store.newWordsPerChapter(10), 2);
   assert.equal(store.newWordsPerChapter(10, true), 4);
@@ -230,6 +233,10 @@ test('related words share a character read the same way', async () => {
   const found = relatedWords('元石', meanings.keys(), word => meanings.get(word), data);
   assert.deepEqual(found.map(item => item.word), ['真元', '元海']);
   assert.equal(found[0].reading, 'nguyên');
+  const family = new Map([['蛊', 'cổ'], ['女蛊师', 'nữ cổ sư'], ['我', 'ta']]);
+  const relatives = word => relatedWords(word, family.keys(), other => family.get(other), data).map(item => item.word);
+  assert.deepEqual(relatives('蛊师'), ['蛊', '女蛊师'], 'the word inside it first');
+  assert.deepEqual(relatives('我们'), ['我'], 'also when the meaning is a native word');
 });
 
 test('the vocabulary page groups words by how far they are learned', async () => {
@@ -264,7 +271,7 @@ test('new words keep coming after a look ahead and back', async () => {
   for (let sentence = 1; sentence <= 10; sentence++) tracker.countEncounters('ahead', 5, sentence, []);
   for (let sentence = 0; sentence <= 5; sentence++) tracker.countEncounters('ahead', 12, sentence, []);
   assert.deepEqual(tracker.countEncounters('ahead', 5, 10, []), [], 'back in chapter 5');
-  useImmersionStore.setState({ upcoming: new Map([['元石', 30], ['天地', 20], ['学堂', 10]]) });
+  useImmersionStore.setState({ upcoming: ahead([['元石', 30], ['天地', 20], ['学堂', 10]]) });
   useImmersionStore.getState().setLearningSize(10);
   const state = useImmersionStore.getState();
   assert.ok(state.learning.has('元石') && state.learning.has('天地') && !state.learning.has('学堂'));
@@ -289,4 +296,108 @@ test('the vocabulary page: meanings without book statistics, no unread example',
   await db.books.update('unread', { lastReadSentenceId: 'u0-0' });
   const example = await findExample('元石', index);
   assert.equal(example.vietnamese.slice(example.from, example.to), 'nguyên thạch');
+});
+
+test('choosing words: steady and useful before frequent in one scene', async () => {
+  const { rankUpcoming, wordFacts } = await vite.ssrLoadModule('/src/features/immersion/chooseWords.ts');
+  const facts = wordFacts({ bookId: 'b', builtAt: 0, words: [['知道', 2600, 'biết', 'native'], ['化石', 40, 'hóa thạch', 'hanviet'], ['教头', 60, 'giáo đầu', 'hanviet'], ['水', 700, 'nước', 'native']] });
+  const upcoming = new Map([['化石', { count: 60, spread: 3 }], ['教头', { count: 25, spread: 6 }], ['知道', { count: 8, spread: 7 }], ['水', { count: 2, spread: 2 }]]);
+  assert.deepEqual(rankUpcoming(upcoming, facts), ['知道', '教头', '化石', '水']);
+});
+
+test('choosing words: names, look-alikes and grammar words do not take over', async () => {
+  const words = [['方源', 900, 'phương nguyên', 'name'], ['方正', 800, 'phương chính', 'name'], ['但是', 700, 'nhưng', 'native'], ['但', 650, 'nhưng', 'native'],
+    ['他', 600, 'hắn', 'native'], ['她', 500, 'nàng', 'native'], ['资质', 400, 'tư chất', 'hanviet'], ['修行', 300, 'tu hành', 'hanviet'],
+    ['也', 250, 'cũng', 'native'], ['都', 240, 'đều', 'native'], ['战斗', 200, 'chiến đấu', 'hanviet']];
+  const book = { bookId: 'b', builtAt: 0, words };
+  const pick = (size, progress = new Map()) => [...store.computeSets(book, progress, size, ahead(words.map(([word, count]) => [word, count]))).learning];
+  const chosen = pick(11);
+  assert.equal(chosen.filter(word => ['方源', '方正'].includes(word)).length, 1, 'one new name at a time');
+  assert.equal(chosen.filter(word => ['但', '但是'].includes(word)).length, 1, 'never two new words with the same meaning');
+  assert.equal(chosen.filter(word => ['他', '她'].includes(word)).length, 1);
+  assert.ok(['资质', '修行', '战斗'].every(word => chosen.includes(word)));
+  const grammar = chosen.filter(word => ['但是', '但', '他', '她', '也', '都'].includes(word)).length;
+  assert.ok(grammar <= 0.4 * chosen.length + 1, `${grammar} grammar words of ${chosen.length}`);
+  // Once the first name no longer shows its meaning, the next may start.
+  const past = new Map([['方源', { word: '方源', status: 'learning', exposures: 9, updatedAt: 0 }]]);
+  assert.ok(pick(11, past).includes('方正'));
+});
+
+test('choosing words: pieces, counted things and glued pairs are not words', async () => {
+  const { isLearnable, wordFacts } = await vite.ssrLoadModule('/src/features/immersion/chooseWords.ts');
+  const { findPieces } = await vite.ssrLoadModule('/src/features/immersion/upcomingWords.ts');
+  const facts = wordFacts({ bookId: 'b', builtAt: 0, words: [['蛊师', 6600, 'cổ sư', 'hanviet'], ['女蛊师', 200, 'nữ cổ sư', 'hanviet'], ['古月博', 220, 'cổ nguyệt bác', 'name'], ['古月', 1900, 'cổ nguyệt', 'name'], ['什么', 4000, 'gì', 'native'], ['为什么', 600, 'vì sao', 'native']] });
+  const free = word => ['蛊师', '古月', '什么'].includes(word);
+  const learnable = (word, at) => isLearnable(word, facts, free, at);
+  assert.deepEqual(['女蛊师', '一块', '三位', '二十'].filter(word => learnable(word)), []);
+  assert.deepEqual(['古月博', '为什么', '一个', '第一', '蛊师', '一'].filter(word => !learnable(word)), []);
+  assert.equal(learnable('翠', { count: 9, spread: 6, piece: true }), false);
+  const texts = ['沈翠来了', '沈翠笑道', '他看沈翠', '他高大', '人很高', '高山上', '这人高兴'];
+  assert.deepEqual([...findPieces(texts, new Set(['翠', '高']), word => word === '高兴')], ['翠']);
+});
+
+test('book statistics tell names from other words', async () => {
+  const { WordCounter } = await vite.ssrLoadModule('/src/features/immersion/wordStats.ts');
+  const { loadHanViet } = await vite.ssrLoadModule('/src/features/immersion/hanVietData.ts');
+  const { index } = await loadHanViet();
+  const counter = new WordCounter();
+  counter.addSentences(Array.from({ length: 4 }, (_, i) => ({
+    id: `s${i}`, chapterId: 'c', bookId: 'b', index: i, vietnameseText: null, translationStatus: 'not_translated',
+    chineseText: '资质很好，他知道方源。', referenceText: 'Tư chất rất tốt, hắn biết Phương Nguyên có tư chất.',
+  })), index);
+  const kinds = new Map(counter.toStats('b').words.map(([word, , , kind]) => [word, kind]));
+  assert.deepEqual([kinds.get('方源'), kinds.get('资质'), kinds.get('知道')], ['name', 'hanviet', 'native']);
+});
+
+test('a hint repeated on the same page is shortened, and comes back after a while', async () => {
+  const { repeatedMatches } = await vite.ssrLoadModule('/src/features/immersion/ImmersionChapter.tsx');
+  const units = Array.from({ length: 120 }, (_, i) => ({ sentence: { id: `s${i}`, index: i } }));
+  const at = numbers => new Map(numbers.map(i => [`s${i}`, [{ zh: '蛊' }]]));
+  const flags = (numbers, resumedAt) => { const found = repeatedMatches(units, at(numbers), resumedAt); return numbers.map(i => found.get(`s${i}`)).join(''); };
+  assert.equal(flags([1, 2, 3, 4, 5, 60, 61]), '0001100');
+  assert.equal(flags([1, 2, 3, 4, 20, 21], 20), '000100', 'the screen a reader comes back to shows it in full');
+  assert.equal(store.repeatedHint('full'), 'letters', 'a new word never loses its hint altogether');
+});
+
+test('the recap asks about a word about to become known, then the shakiest', async () => {
+  const { recapOrder } = await vite.ssrLoadModule('/src/features/immersion/ChapterRecap.tsx');
+  const streaks = { 甲: 3, 乙: 13, 丙: 0, 丁: 11 };
+  assert.deepEqual(recapOrder(Object.keys(streaks), word => streaks[word]), ['乙', '丙', '甲', '丁']);
+});
+
+test('vocabulary topics: everyday words, story words, names', async () => {
+  const { db } = await vite.ssrLoadModule('/src/db/database.ts');
+  const { loadWordTopics } = await vite.ssrLoadModule('/src/features/vocabulary/wordTopics.ts');
+  await db.wordStats.put({ bookId: 'b', builtAt: 0, words: [['方源', 9, 'phương nguyên', 'name'], ['蛊师', 9, 'cổ sư', 'hanviet']] });
+  const topicOf = await loadWordTopics();
+  assert.deepEqual(['方源', '蛊师', '时间', '知道', '也'].map(topicOf), ['name', 'story', 'common', 'common', 'common']);
+});
+
+test('a word taken back from the ignored ones goes on where it was', () => {
+  const { useImmersionStore } = store;
+  useImmersionStore.setState({ progress: new Map([['方正', { word: '方正', status: 'learning', exposures: 12, streak: 3, updatedAt: 1 }]]), known: new Set(), learning: new Set(['方正']) });
+  useImmersionStore.getState().setStatus('方正', 'ignored');
+  useImmersionStore.getState().setStatus('方正', 'learning');
+  const { status, exposures, streak } = useImmersionStore.getState().progress.get('方正');
+  assert.deepEqual({ status, exposures, streak }, { status: 'learning', exposures: 12, streak: 3 });
+});
+
+test('tapping a shortened hint of a new word brings the full one back', () => {
+  const { useImmersionStore } = store;
+  const card = { word: '方源', vi: 'Phương Nguyên', kind: 'hanviet', anchor: { x: 0, y: 0, width: 0, height: 0 }, chapterIndex: 0 };
+  useImmersionStore.setState({ learning: new Set(['方源']), asked: new Set(), card: null });
+  useImmersionStore.getState().openCard({ ...card, quiz: false, shortened: false });
+  assert.equal(useImmersionStore.getState().asked.has('方源'), false);
+  useImmersionStore.getState().openCard({ ...card, quiz: true, shortened: true });
+  assert.equal(useImmersionStore.getState().asked.has('方源'), false, 'a covered card asks first');
+  useImmersionStore.getState().openCard({ ...card, quiz: false, shortened: true });
+  assert.equal(useImmersionStore.getState().asked.has('方源'), true);
+  useImmersionStore.setState({ card: null });
+});
+
+test('without statistics of the book, those of the chapters ahead keep the mix', () => {
+  const ahead = new Map([['方源', { count: 9, spread: 9 }], ['方正', { count: 9, spread: 9 }], ['资质', { count: 5, spread: 5 }]]);
+  const factsFrom = { bookId: 'b', builtAt: 0, version: 3, words: [['方源', 9, 'phương nguyên', 'name'], ['方正', 9, 'phương chính', 'name'], ['资质', 5, 'tư chất', 'hanviet']] };
+  const { learning } = store.computeSets(null, new Map(), 10, ahead, { factsFrom });
+  assert.deepEqual([...learning], ['方源', '资质'], 'one name at a time');
 });

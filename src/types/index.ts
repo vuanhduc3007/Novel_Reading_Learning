@@ -155,11 +155,17 @@ export interface WordProgress {
   updatedAt: number;
 }
 
+/**
+ * How a word is rendered in the translation: a proper name (方源 Phương Nguyên),
+ * its Hán-Việt reading (资质 tư chất) or a native word (知道 biết).
+ */
+export type WordKind = 'name' | 'hanviet' | 'native';
+
 /** How often each matchable Chinese word occurs in a book, most frequent first. */
 export interface BookWordStats {
   bookId: string;
-  /** [Chinese word, occurrences, most common Vietnamese rendering]. */
-  words: Array<[string, number, string]>;
+  /** [Chinese word, occurrences, most common Vietnamese rendering, kind (absent in older stats)]. */
+  words: Array<[string, number, string, WordKind?]>;
   builtAt: number;
   /** Counting method (STATS_VERSION in wordStats.ts); older stats are rebuilt. */
   version?: number;

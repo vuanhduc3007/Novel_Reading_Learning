@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { filterLearnedReadings } from './hanviet-phonology.mjs';
+import { applyReviewed } from './hanviet-reviewed.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [unihanDir, pairsPath] = process.argv.slice(2);
@@ -210,7 +211,8 @@ report.push(...filtered.dropped.map(([char, reading]) => `drop ${char} → ${rea
 console.log(`learned readings: kept ${filtered.kept.length}, moved to lexicon ${filtered.toLexicon.length}, dropped ${filtered.dropped.length}`);
 const outPath = path.join(root, 'src/data/hanviet.json');
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
-fs.writeFileSync(outPath, JSON.stringify(output));
+// 4. Hand-reviewed entries always stay (scripts/hanviet-reviewed.json).
+fs.writeFileSync(outPath, JSON.stringify(applyReviewed(output)));
 fs.writeFileSync(path.join(path.dirname(pairsPath ?? outPath), 'hanviet-report.txt'), report.join('\n'));
 console.log(`readings: ${unihanCount} from Unihan, ${readings.size} total; lexicon ${Object.keys(lexicon).length}; ${(fs.statSync(outPath).size / 1024).toFixed(0)} KB`);
 await vite.close();

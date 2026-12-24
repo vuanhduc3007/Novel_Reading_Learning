@@ -3,7 +3,7 @@ import { hintStage, streakOf } from '../../stores/immersionStore';
 import type { WordProgress } from '../../types';
 import { loadHanViet } from '../immersion/hanVietData';
 import { readingUnits } from '../immersion/readingUnits';
-import { matchWords, type HanVietIndex } from '../immersion/wordMatcher';
+import { displayReadings, matchWords, type HanVietIndex } from '../immersion/wordMatcher';
 
 export type WordGroup = 'new' | 'recalling' | 'known' | 'ignored';
 
@@ -42,7 +42,7 @@ export async function loadMeanings(): Promise<Map<string, string>> {
     const loaded = await loadHanViet().catch(() => null);
     for (const word of loaded ? missing : []) {
       const lexicon = loaded!.data.lexicon[word]?.split('|')[0];
-      const readings = Array.from(word).map(char => loaded!.data.readings[char]?.split('|')[0]);
+      const readings = displayReadings(word, loaded!.data);
       const meaning = lexicon ?? (readings.every(Boolean) ? readings.join(' ') : '');
       if (meaning) meanings.set(word, meaning);
     }
